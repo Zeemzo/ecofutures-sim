@@ -3,6 +3,7 @@
 import { getAddress, type Address } from "viem";
 import { read, addr, type Decoded } from "./chain";
 import { RequestStatus, CovenantStatus, Payee } from "./model";
+import { VAULT } from "./deploy";
 
 export const MONEY = [
   "Upfront paid by guardians", "Verification fees", "Attestation fees", "Judgment fees",
@@ -281,7 +282,7 @@ export async function census(requests: number[], done: Set<number>, ledger: Ledg
     if (done.has(rid)) finalParts.set(rid, p);
     return p;
   }));
-  const [registryBal, marketBal, bankBal, poolBal, deedsBal, supply, mp, mg, mr, cur, gtas, nextToken, sb, maxSupply, waiting, ...eds] = await Promise.all([
+  let [registryBal, marketBal, bankBal, poolBal, deedsBal, supply, mp, mg, mr, cur, gtas, nextToken, sb, maxSupply, waiting, ...eds] = await Promise.all([
     at("usdt", "balanceOf", [addr.registry]), at("usdt", "balanceOf", [addr.market]), at("usdt", "balanceOf", [addr.bank]),
     at("usdt", "balanceOf", [addr.challenge]), at("usdt", "balanceOf", [addr.deeds]),
     at("tree", "totalSupply"), at("tree", "mintedToPatrons"), at("tree", "mintedToGuardians"), at("tree", "mintedToReferrers"),
@@ -289,11 +290,35 @@ export async function census(requests: number[], done: Set<number>, ledger: Ledg
     at("lens", "supply"), at("tree", "MAX_SUPPLY"), at("lens", "waiting"),
     ...Array.from({ length: 32 }, (_, i) => at("editions", "editionOf", [i + 1])),
   ]);
+  // V12.1, the vault: the money sits in one purse a land. What each contract held before is now the vault's ledger for
+  // its part -- fees 1, 2 and 6 the Registry's, 3-5 EcoDeeds', the bids the Market's, the escrow and withheld shares the
+  // Bank's, the pools EcoChallenge's -- and every purse must hold exactly what the vault booked for it
+  let pursesOk = true;
+  if (VAULT) {
+    const fee = (rid: number, k: number) => at("vault", "feeLeft", [BigInt(rid), k]) as Promise<bigint>;
+    const perReq = await Promise.all(requests.map(async (rid) => {
+      const [f0, f2, f6, f3, f4, f5, purse] = await Promise.all([fee(rid, 0), fee(rid, 2), fee(rid, 6), fee(rid, 3), fee(rid, 4), fee(rid, 5), at("vault", "purseOf", [BigInt(rid)])]);
+      const [bal, booked] = await Promise.all([at("usdt", "balanceOf", [purse]), at("vault", "booked", [purse])]);
+      return { reg: f0 + f2 + f6, deeds: f3 + f4 + f5, ok: bal === booked };
+    }));
+    const tids = Array.from({ length: Math.max(Number(nextToken) - 1, 0) }, (_, i) => BigInt(i + 1));
+    const perTok = await Promise.all(tids.map(async (tid) => {
+      const [bids, e, pool] = await Promise.all([at("vault", "bidTotal", [tid]), at("vault", "escrowOf", [tid]), at("vault", "poolOf", [tid])]);
+      return { bids: bids as bigint, bank: BigInt(e.balance) + BigInt(e.heldHolder), pool: pool as bigint };
+    }));
+    registryBal = perReq.reduce((x, r) => x + r.reg, 0n);
+    deedsBal = perReq.reduce((x, r) => x + r.deeds, 0n);
+    pursesOk = perReq.every((r) => r.ok);
+    marketBal = perTok.reduce((x, r) => x + r.bids, 0n);
+    bankBal = perTok.reduce((x, r) => x + r.bank, 0n);
+    poolBal = perTok.reduce((x, r) => x + r.pool, 0n);
+  }
   // the TR3 given to land placed across the editions (sold or not), and the open edition's room
   const placed: bigint = eds.reduce((x: bigint, e: any) => x + BigInt(e.placed), 0n);
   const open = Number(cur) >= 1 && Number(cur) <= 32 ? eds[Number(cur) - 1] : null;
   const held = await Promise.all([...ledger.heldFor].map((h) => at("bank", "heldForSuccessor", [h])));
   const bad: string[] = [];
+  if (!pursesOk) bad.push("a purse does not hold what the vault booked");
   let registryHeld = 0n, deedsHeld = 0n, marketHeld = 0n, bankHeld = held.reduce((x: bigint, y: bigint) => x + y, 0n), poolHeld = 0n, ok3 = true, tokens = 0;
   for (const p of parts) {
     registryHeld += p.registry; deedsHeld += p.deeds; marketHeld += p.market; bankHeld += p.bank; poolHeld += p.pool;
@@ -304,7 +329,7 @@ export async function census(requests: number[], done: Set<number>, ledger: Ledg
   // the supply identity, exact (Model 4 §10)
   const whole = sb.unallocated + sb.openRoom + sb.roomAfter32 + sb.placedOpen + sb.unstreamed + sb.owed + sb.minted + sb.held + sb.committed;
   const inv = [
-    registryBal === registryHeld && deedsBal === deedsHeld,
+    registryBal === registryHeld && deedsBal === deedsHeld && pursesOk,
     marketBal === marketHeld && bankBal === bankHeld,
     poolBal === poolHeld,
     ok3 && Number(nextToken) - 1 === tokens,

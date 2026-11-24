@@ -11,7 +11,7 @@ for spec in "$@"; do
   name=${spec%%:*}; years=${spec#*:}; [ "$years" = "$spec" ] && years=60
   port=$((port + 1))
   (
-    anvil --auto-impersonate --timestamp 1767225600 --port "$port" --gas-limit 100000000 --prune-history 64 --silent &
+    anvil --auto-impersonate --timestamp 1767225600 --port "$port" --gas-limit 100000000 --prune-history 64 --silent ${ANVIL_ARGS:-} &
     node=$!
     sleep 1
     RPC="http://127.0.0.1:$port" SCENARIO="$name" SEED="${SEED:-1}" YEARS="$years" npx tsx scripts/headless.ts \

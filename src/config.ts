@@ -254,12 +254,12 @@ const country = (c: Partial<CountryConfig> & Pick<CountryConfig, "code" | "name"
   minTerm: 3, maxTerm: 99, listingDays: LISTING_DAYS, postSaleDays: 0, baseFee: 0,
   powerFee: 20, agreementFee: 20, registrationFixed: 30, registrationPerHa: 2,
   typicalHa: 10, largestHa: 500, valuePerHaYear: 50,
-  holders: 2, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 25, ...c,
+  holders: 3, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 25, ...c, // three Holder groups before a first claim (V12.1 §2)
 });
 
 export const COUNTRIES_V12: CountryConfig[] = [
   // plot sizes and values per hectare-year are placeholders until Ravi's figures are in (12 Oct)
-  country({ code: 144, name: "Sri Lanka", short: "LK", flowId: 1, maxTerm: 99, holders: 3, orgsPerHolder: 2, weight: 35, typicalHa: 4, largestHa: 200, valuePerHaYear: 60 }),
+  country({ code: 144, name: "Sri Lanka", short: "LK", flowId: 1, maxTerm: 99, holders: 4, orgsPerHolder: 1, verifiersPerOrg: 3, weight: 35, typicalHa: 4, largestHa: 200, valuePerHaYear: 60 }),
   country({ code: 360, name: "Indonesia", short: "ID", flowId: 1, maxTerm: 27, weight: 20, typicalHa: 15, largestHa: 2_000, valuePerHaYear: 30 }),
   country({ code: 392, name: "Japan", short: "JP", flowId: 2, weight: 20, typicalHa: 3, largestHa: 150, valuePerHaYear: 80 }),
   country({ code: 76, name: "Brazil", short: "BR", flowId: 3, minTerm: 18, postSaleDays: POST_SALE_DAYS, weight: 25, typicalHa: 80, largestHa: 10_000, valuePerHaYear: 15 }),
@@ -386,7 +386,8 @@ export function validate(s: Scenario): string[] {
     if (!(k.listingDays > 0 && k.listingDays <= 364)) e.push(`${k.name}: the listing window must be 1-364 days (a sale must leave the winner's identity check inside the Deed's 365 days).`);
     if (f && recordsAfterSale(s.flows, k.flowId) && k.postSaleDays <= 0) e.push(`${k.name}: its flow records after the sale, so it needs a post-sale window.`);
     if (k.holders < 1 || k.orgsPerHolder < 1 || k.verifiersPerOrg < 1) e.push(`${k.name}: needs at least one Trust Admin, organisation and verifier.`);
-    if (k.holders * k.orgsPerHolder < 2) e.push(`${k.name}: needs two verifier organisations before its first verification (Flow Map p6).`);
+    if (k.orgsPerHolder > 1) e.push(`${k.name}: a Trust Admin has one group of verifiers (V12.1 §2).`);
+    if (k.holders * k.orgsPerHolder < 3) e.push(`${k.name}: needs three Trust Admin groups before its first claim (V12.1 §2).`);
   }
   if (!s.countries.some((k) => k.weight > 0)) e.push("At least one country must receive arrivals.");
   // the Council's Vmin is the default V at launch: no country's V may be below it (TR3 Model 4 §11)

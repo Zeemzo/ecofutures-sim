@@ -146,7 +146,7 @@ const FORMATS: Record<string, Fmt> = {
 
   // ---- editions, placing and room (TR3 Model 4 §3) ----
   "editions.Reserved": (a, r) => ["term", `${r} signs up for ${ha(a.landYears)} ha-yr: it reserves nothing; its turn is set when it is verified.`, true],
-  "editions.Queued": (a, r) => ["term", `${r}'s turn is ${dateOf(n(a.turn))}: ${a.bySignup ? "81 days after its sign-up" : "its watchdog's close"}. It is placed in turn from then.`, true],
+  "editions.Queued": (a, r) => ["term", `${r}'s turn is ${dateOf(n(a.turn))}: ${a.bySignup ? "65 days after its sign-up" : "its watchdog's close"}. It is placed in turn from then.`, true],
   "editions.Placed": (a, r) => ["term", `${r} takes its place in edition ${n(a.edition)}: ${tree(a.allocation)}${n(a.restEdition) ? `, and the rest of its land in edition ${n(a.restEdition)}, ${tree(a.restAllocation)}` : ""} over its term at an EcoScore of 100, fixed for good. Its paper flow opens.`],
   "editions.PassedOver": (a, r) => ["term", `${r} is over the open edition's title limit: it keeps its turn and waits for edition ${n(a.edition)}, the first that takes it.`],
   "editions.Sold": (a, r) => ["term", `${r} activates in edition ${n(a.edition)}: its ${tree(a.allocation)} start to stream.`, true],

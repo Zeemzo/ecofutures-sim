@@ -37,7 +37,7 @@ const browser = await puppeteer.launch({ executablePath: CHROME, headless: true 
 /** A settings file as 1.3.0 saved it: no desk rate or allowance, its own fee fields, and V11's path B. */
 function v1File() {
   const country = (code, name, short, flowId, extra = {}) => ({ code, name, short, flowId, minTerm: 3, maxTerm: 100, listingDays: 60,
-    postSaleDays: 0, baseFee: 0, attestationFee: 0, judgmentFee: 0, holders: 2, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 25, ...extra });
+    postSaleDays: 0, baseFee: 0, attestationFee: 0, judgmentFee: 0, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 25, ...extra });
   const scenario = {
     id: "fifteen", name: "Fifteen years of arrivals (saved by 1.3.0)", summary: "",
     contracts: { yearDays: 365, maxVerificationDelayDays: 30, acceptanceDays: 30, watchdogDays: 14, backstopDays: 14, minAuctionDays: 3,

@@ -20,11 +20,12 @@ const CONTRACTS = [
   ["core", "EcoFuturesCore"], ["bank", "EcoBank"], ["challenge", "EcoChallenge"], ["governance", "EcoFuturesGovernance"],
   ["tree", "Tree"], ["token", "EcoFuturesToken"], ["market", "EcoMarket"], ["parties", "EcoParties"],
   ["overcharge", "EcoOvercharge"], ["editions", "EcoEditions"], ["lens", "EcoLens"], ["lists", "EcoLists"],
+  ["checks", "EcoChecks"],
 ];
 const KEY_OF_INTERFACE = {
   IEcoAdmin: "admin", IEcoCountries: "countries", IEcoRegistry: "registry", IEcoDeeds: "deeds", IEcoCore: "core",
   IEcoBank: "bank", IEcoChallenge: "challenge", IEcoGovernance: "governance", ITree: "tree", IEcoTree: "tree",
-  IEcoToken: "token", IEcoMarket: "market", IEcoParties: "parties", IEcoOvercharge: "overcharge", IEcoEditions: "editions", IEcoLens: "lens", IEcoLists: "lists",
+  IEcoToken: "token", IEcoMarket: "market", IEcoParties: "parties", IEcoOvercharge: "overcharge", IEcoEditions: "editions", IEcoLens: "lens", IEcoLists: "lists", IEcoChecks: "checks",
 };
 // Plumbing every contract has: hidden unless asked for.
 const PLUMBING = new Set(["initialize", "sync", "directory", "pause", "unpause", "paused", "upgradeTo", "upgradeToAndCall",
@@ -105,7 +106,9 @@ const sourceOf = (name) => Object.entries(files).find(([f]) => f === `${name}.so
 /** The protocol contracts a contract inherits besides EcoBase: the merged build's EcoEditions is EcoCountries. */
 const basesOf = (name, src) => ((src.match(new RegExp(`\\ncontract ${name} is ([^{]+)\\{`)) ?? [])[1] ?? "")
   .split(",").map((b) => b.trim()).filter((b) => b && b !== "EcoBase" && CONTRACTS.some(([, n]) => n === b));
-const contracts = CONTRACTS.map(([key, name]) => {
+// a contract this build no longer has (EcoOvercharge, removed in V12.1b) is left out of the map
+const built = ([, name]) => existsSync(join(v11, "out", `${name}.sol`, `${name}.json`));
+const contracts = CONTRACTS.filter(built).map(([key, name]) => {
   const art = JSON.parse(readFileSync(join(v11, "out", `${name}.sol`, `${name}.json`), "utf8"));
   // the contract's own source, then its base's: pause, unpause, sync and the upgrade gate live in EcoBase
   const own = sourceOf(name);

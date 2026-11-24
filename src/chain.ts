@@ -8,7 +8,7 @@ import rawAbis from "./abi.json";
 
 export type Key =
   | "admin" | "countries" | "registry" | "deeds" | "core" | "bank" | "market" | "parties" | "challenge" | "governance"
-  | "tree" | "token" | "overcharge" | "editions" | "lens" | "lists" | "usdt";
+  | "tree" | "token" | "overcharge" | "editions" | "checks" | "lens" | "lists" | "usdt" | "vault" | "tr3";
 
 export const abis = rawAbis as unknown as Record<Key, Abi>;
 /** The node: ?rpc= (the desktop app passes its own anvil's), else VITE_RPC, else RPC (Node), else 8545. */

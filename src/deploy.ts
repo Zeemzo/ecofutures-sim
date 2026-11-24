@@ -1,6 +1,6 @@
 // Deploys the whole V12 protocol to the local chain with a scenario's configuration: the same sequence as
 // script/DeployV12.s.sol, from the compiled bytecode, so the app needs no Foundry to run.
-import { encodeFunctionData, getAddress, keccak256, toBytes, type Abi, type Address, type Hex } from "viem";
+import { encodeFunctionData, getAddress, keccak256, toBytes, zeroAddress, type Abi, type Address, type Hex } from "viem";
 import { abis, labelAddress, setDeployment, sendRaw, deployRaw, fund, type Deployment, type Key } from "./chain";
 import type { Scenario } from "./config";
 import code from "./bytecode.json";
@@ -15,13 +15,22 @@ const proxyAbi = (code as any).proxyAbi as Abi;
 /** The merged build (contracts-merged): EcoCountries is EcoEditions' base -- one contract, which the directory names
  *  twice -- so the compiled EcoCountries has no code of its own. EcoEditions then takes the default base fee. */
 export const MERGED = !C.countries || C.countries === "0x";
+/** Builds before V12.1b deploy EcoOvercharge (the records and gems); from V12.1b it is gone (D30): what a score does
+ *  not earn goes back to room at once, and the directory's overcharge slot stays empty. */
+export const GEMS = !!C.overcharge && C.overcharge !== "0x";
+/** From V12.1a's EcoChecks part 2 (D31) the verifier files with its score hidden in EcoChecks, the server writes the
+ *  draw, a Checker of another group checks, and the score is revealed before the flow opens. */
+export const CHECKS = ((abis as any).checks as any[] ?? []).some((x) => x.name === "revealVerification");
+/** From V12.1's vault (Final Structure §3) the money sits in one purse a land, out of reach of any upgrade: EcoVault, the
+ *  EFT and TR3Token are plain contracts, no proxy, deployed after the proxies they obey. */
+export const VAULT = !!C.vault && C.vault !== "0x";
 
 /** An address the plan names before it exists: resolved as the contracts are deployed. */
 type Ref = { ref: "admin" | "usdt" | "feeWallet" };
 /** One argument of an initializer: the value sent, and how the setup screen shows it. */
 export type PlanArg = { value: unknown; shown: string };
 /** The proxies in the order they are deployed (EcoEditions last, so the others keep their addresses), each with what
- *  its initializer is given: fourteen, or thirteen in the merged build (the rulebook is EcoEditions'). The setup screen
+ *  its initializer is given: fifteen, or fourteen in the merged build (the rulebook is EcoEditions'). The setup screen
  *  shows this plan and deploy() sends it, so what is shown is what is deployed. */
 export function initPlan(s: Scenario): { key: Key; args: PlanArg[] }[] {
   const k = s.contracts;
@@ -43,9 +52,10 @@ export function initPlan(s: Scenario): { key: Key; args: PlanArg[] }[] {
     { key: "challenge", args: [admin, usdt, days(k.reviewDays), days(k.responseDays), days(k.panelDays), days(k.redrawDays), { value: k.haltAfter, shown: `${k.haltAfter} unattested windows in a row` }] },
     { key: "governance", args: [admin] },
     { key: "tree", args: [admin, text("Tree"), text("TR3")] },
-    { key: "token", args: [admin, text("EcoFutures"), text("EFT"), usdt] },
-    { key: "overcharge", args: [admin, text("EcoFutures Gem"), text("GEM")] },
+    ...(VAULT ? [] : [{ key: "token" as Key, args: [admin, text("EcoFutures"), text("EFT"), usdt] }]),
+    ...(GEMS ? [{ key: "overcharge" as Key, args: [admin, text("EcoFutures Gem"), text("GEM")] }] : []),
     { key: "editions", args: [admin, { value: BigInt(k.editionScale), shown: `${k.editionScale.toLocaleString("en-US")} m²-years × F²` }, ...(MERGED ? [usd(k.baseFee)] : [])] },
+    { key: "checks", args: [admin] }, // V12.1: the check before the mint; last, so the others keep their addresses
   ];
 }
 
@@ -65,7 +75,8 @@ export async function deploy(s: Scenario, progress: (msg: string) => void = () =
   const server = labelAddress("server"), feeWallet = labelAddress("foundationWallet"), emergency = labelAddress("emergency");
 
   const plan = initPlan(s);
-  progress(`Deploying the ${plan.length === 14 ? "fourteen" : "thirteen"} contracts behind their proxies${MERGED ? " (the merged build: the rulebook is EcoEditions')" : ""}`);
+  const words = ["twelve", "thirteen", "fourteen", "fifteen"];
+  progress(`Deploying the ${words[plan.length - 12] ?? plan.length} contracts behind their proxies${MERGED ? " (the merged build: the rulebook is EcoEditions')" : ""}${GEMS ? "" : ", no overcharge (V12.1b)"}`);
   const d = {} as Record<string, Address>;
   const known: Record<Ref["ref"], () => Address> = { admin: () => d.admin, usdt: () => usdt, feeWallet: () => feeWallet };
   for (const { key, args } of plan) {
@@ -73,17 +84,30 @@ export async function deploy(s: Scenario, progress: (msg: string) => void = () =
   }
   if (MERGED) d.countries = d.editions; // the directory names the one contract twice
   const admin = d.admin;
+  if (VAULT) {
+    progress("Deploying the vault, the EFT and TR3: locked, no proxy");
+    d.vault = await make(C.vault, abis.vault, [
+      d.registry, d.editions, d.checks, d.deeds, d.market, d.bank, d.challenge, BigInt(Math.round(k.yearDays * Number(DAY))), forwarder,
+    ]);
+    d.token = await make(C.token, abis.token, [forwarder, "EcoFutures", "EFT", usdt, d.vault, d.core, d.market, d.tree, d.bank]);
+    await sendRaw(DEPLOYER, d.vault, abis.vault, "setEft", [d.token]);
+    d.tr3 = await make(C.tr3, abis.tr3, ["Tree", "TR3", 1_110_000_000n * E18, 1_000_000n * E18, d.tree, d.vault]);
+  }
   const call = (key: Key, fn: string, args: unknown[] = [], from: Address = DEPLOYER) => sendRaw(from, d[key] ?? (key === "usdt" ? usdt : "0x"), abis[key], fn, args);
 
   progress("Wiring the directory");
   await call("admin", "setDirectory", [{
     admin, countries: d.countries, registry: d.registry, deeds: d.deeds, core: d.core, bank: d.bank, challenge: d.challenge,
-    governance: d.governance, tree: d.tree, token: d.token, market: d.market, parties: d.parties, overcharge: d.overcharge,
+    governance: d.governance, tree: d.tree, token: d.token, market: d.market, parties: d.parties,
+    ...(VAULT ? { vault: d.vault } : { overcharge: d.overcharge ?? zeroAddress }),
     editions: d.editions,
   }]);
-  for (const key of ["countries", "registry", "deeds", "core", "bank", "market", "parties", "challenge", "governance", "tree", "token", "overcharge", "editions"] as Key[]) {
-    if (!(MERGED && key === "countries")) await call(key, "sync");
+  // V12.1: EcoChecks is held by Admin outside the directory, so the directory stays as deployed at V12
+  if (d.checks && (abis.admin as any[]).some((x) => x.name === "setChecks")) await call("admin", "setChecks", [d.checks]);
+  for (const key of ["countries", "registry", "deeds", "core", "bank", "market", "parties", "challenge", "governance", "tree", "token", "overcharge", "editions", "checks"] as Key[]) {
+    if (!(MERGED && key === "countries") && !(key === "overcharge" && !GEMS) && !(key === "token" && VAULT)) await call(key, "sync");
   }
+  if (VAULT) await call("tree", "setTr3", [d.tr3]);
   const lens = await make(C.lens, abis.lens, [admin]);
   const lists = await make(C.lists, abis.lists, [admin, lens]);
 

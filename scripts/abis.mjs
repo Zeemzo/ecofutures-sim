@@ -17,11 +17,15 @@ const out = join(v11, "out");
 const names = {
   admin: "EcoFuturesAdmin", countries: "EcoCountries", registry: "EcoRegistry", deeds: "EcoDeeds",
   core: "EcoFuturesCore", bank: "EcoBank", market: "EcoMarket", parties: "EcoParties", challenge: "EcoChallenge",
-  governance: "EcoFuturesGovernance", tree: "Tree", token: "EcoFuturesToken", overcharge: "EcoOvercharge", editions: "EcoEditions", lens: "EcoLens", lists: "EcoLists",
+  governance: "EcoFuturesGovernance", tree: "Tree", token: "EcoFuturesToken", overcharge: "EcoOvercharge", editions: "EcoEditions", lens: "EcoLens", lists: "EcoLists", checks: "EcoChecks",
+  // V12.1, the vault (Final Structure §3): the money's rules and TR3 itself, locked -- no proxy
+  vault: "EcoVault", tr3: "TR3Token",
 };
+// a contract a build no longer has (EcoOvercharge, removed in V12.1b) gets an empty ABI and no code: the app skips it
+const has = (name) => existsSync(join(out, `${name}.sol`, `${name}.json`));
 const abis = {};
 for (const [key, name] of Object.entries(names)) {
-  abis[key] = JSON.parse(readFileSync(join(out, `${name}.sol`, `${name}.json`), "utf8")).abi;
+  abis[key] = has(name) ? JSON.parse(readFileSync(join(out, `${name}.sol`, `${name}.json`), "utf8")).abi : [];
 }
 abis.usdt = JSON.parse(readFileSync(join(out, "LocalUSDT.sol", "LocalUSDT.json"), "utf8")).abi;
 writeFileSync(join(here, "..", "src", "abi.json"), JSON.stringify(abis));
@@ -41,7 +45,7 @@ if (existsSync(join(kit, "fields.json"))) {
 // Creation bytecode, so the app can deploy the protocol itself with any configuration.
 const code = {};
 const art = (file, name) => JSON.parse(readFileSync(join(out, file, `${name}.json`), "utf8"));
-for (const [key, name] of Object.entries(names)) code[key] = art(`${name}.sol`, name).bytecode.object;
+for (const [key, name] of Object.entries(names)) code[key] = has(name) ? art(`${name}.sol`, name).bytecode.object : "0x";
 code.usdt = art("LocalUSDT.sol", "LocalUSDT").bytecode.object;
 code.forwarder = art("EcoForwarder.sol", "EcoForwarder").bytecode.object;
 code.proxy = art("ERC1967Proxy.sol", "ERC1967Proxy").bytecode.object;

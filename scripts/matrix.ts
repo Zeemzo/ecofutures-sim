@@ -58,7 +58,7 @@ for (const s of SCENARIOS) {
   s.id = "new-countries"; s.name = "New countries";
   s.countries = s.countries.filter((c) => c.code !== 392);
   s.countries.push(
-    { code: 404, name: "Kenya", short: "KE", flowId: 3, minTerm: 12, maxTerm: 39, listingDays: 330, postSaleDays: 60, baseFee: 0, powerFee: 0, agreementFee: 10, registrationFixed: 20, registrationPerHa: 1, typicalHa: 12, largestHa: 800, valuePerHaYear: 25, holders: 2, orgsPerHolder: 2, verifiersPerOrg: 3, weight: 25 },
+    { code: 404, name: "Kenya", short: "KE", flowId: 3, minTerm: 12, maxTerm: 39, listingDays: 330, postSaleDays: 60, baseFee: 0, powerFee: 0, agreementFee: 10, registrationFixed: 20, registrationPerHa: 1, typicalHa: 12, largestHa: 800, valuePerHaYear: 25, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 3, weight: 25 },
     { code: 356, name: "India", short: "IN", flowId: 1, minTerm: 6, maxTerm: 60, listingDays: 330, postSaleDays: 0, baseFee: 40, powerFee: 30, agreementFee: 0, registrationFixed: 40, registrationPerHa: 3, typicalHa: 2, largestHa: 100, valuePerHaYear: 70, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 4, weight: 25 },
   );
   s.behaviour.arrivalYears = 8; s.behaviour.arrivalsPerYear = 18;
@@ -67,9 +67,9 @@ for (const s of SCENARIOS) {
 {
   const s = base("fifteen");
   s.id = "lean-cast"; s.name = "A lean cast";
-  for (const c of s.countries) Object.assign(c, { holders: 1, orgsPerHolder: 2, verifiersPerOrg: 1 });
+  for (const c of s.countries) Object.assign(c, { holders: 3, orgsPerHolder: 1, verifiersPerOrg: 1 });
   s.behaviour.arrivalYears = 8; s.behaviour.arrivalsPerYear = 12;
-  cases.push({ name: s.id, what: "One Trust Admin a country with two one-verifier organisations: each organisation's verifier is the other's only independent attester and challenger, and with the land's own Trust Admin excluded every panel is three GTAs.", scenario: s, years: 10 });
+  cases.push({ name: s.id, what: "The least V12.1 allows: three Trust Admins a country, each with a group of one verifier, so every claim, attestation and challenge comes from the other two groups.", scenario: s, years: 10 });
 }
 
 const only = process.argv.slice(2);
@@ -101,7 +101,7 @@ async function one(c: Case, port: number) {
     if (!busy) break;
     await new Promise((r) => setTimeout(r, 500));
   }
-  const anvil = spawn("anvil", ["--auto-impersonate", "--timestamp", "1767225600", "--port", String(port), "--gas-limit", "100000000", "--prune-history", "64", "--silent"], { stdio: "ignore" });
+  const anvil = spawn("anvil", ["--auto-impersonate", "--timestamp", "1767225600", "--port", String(port), "--gas-limit", "100000000", "--prune-history", "64", "--silent", ...(process.env.ANVIL_ARGS ?? "").split(" ").filter(Boolean)], { stdio: "ignore" });
   const rpc = `http://127.0.0.1:${port}`;
   // wait until the node answers (a previous run's node may still be letting go of the port)
   for (let i = 0; i < 60; i++) {

@@ -27,7 +27,7 @@ export const roleOf = (who: Address): string => {
 export const ROLE_CALLS: Record<string, [Key, string][]> = {
   guardian: [["registry", "requestVerification"], ["registry", "cancelRequest"], ["registry", "abandonRequest"], ["registry", "mint"],
     ["market", "listForAuction"], ["parties", "proposeLandSale"], ["token", "list"], ["token", "acceptOffer"], ["tree", "claimGuardian"]],
-  verifier: [["registry", "claim"], ["registry", "submitVerification"], ["parties", "rejectRequest"], ["deeds", "recordDocument"], ["deeds", "askExtension"],
+  verifier: [["registry", "claim"], ["registry", "submitVerification"], ["checks", "submitVerification"], ["checks", "revealVerification"], ["checks", "confirmCheck"], ["checks", "checkVerification"], ["checks", "stepAside"], ["parties", "rejectRequest"], ["deeds", "recordDocument"], ["deeds", "askExtension"],
     ["deeds", "recordRefusal"], ["deeds", "attest"], ["core", "verify"], ["core", "blockCovenant"], ["parties", "claimSeat"], ["parties", "acceptSeat"],
     ["parties", "approveLandSale"], ["challenge", "attestVerification"], ["challenge", "raise"], ["challenge", "respond"], ["challenge", "vote"], ["challenge", "withdraw"]],
   patron: [["usdt", "mint"], ["usdt", "approve"], ["market", "bid"], ["token", "list"], ["token", "buy"], ["token", "makeOffer"],
@@ -36,7 +36,7 @@ export const ROLE_CALLS: Record<string, [Key, string][]> = {
     ["deeds", "drawSecondSigning"], ["deeds", "recordReplacementPower"], ["deeds", "recordRestoration"], ["parties", "fileEnforcementCost"], ["registry", "lapseSale"],
     ["countries", "proposeSettings"], ["challenge", "vote"]],
   GTA: [["governance", "propose"], ["governance", "approve"], ["governance", "execute"], ["deeds", "attest"], ["challenge", "vote"]],
-  server: [["admin", "setKyc"], ["governance", "emergencyFreeze"], ["editions", "promote"]],
+  server: [["admin", "setKyc"], ["checks", "recordDraw"], ["checks", "revealVerification"], ["checks", "flagForCheck"], ["governance", "emergencyFreeze"], ["editions", "promote"]],
   keeper: [["editions", "placeDue"], ["market", "settleAuction"], ["market", "confirmSale"], ["registry", "closeUnsold"], ["core", "closeTerm"],
     ["challenge", "sweepReviewPool"]],
   foundation: [["governance", "proposeFeeSplit"], ["governance", "executeFeeSplit"], ["governance", "endExpiredFreeze"], ["bank", "releaseHeldHolderFees"]],

@@ -1,7 +1,7 @@
 // The ecosystem's actors. Each tick, everyone whose next move is due makes it, as a real transaction on the
 // local chain. Who the actors are, how often each thing happens and which governance the programme meets all
 // come from the run's scenario (config.ts). The rules they act under are V12's: the Covenant Flow Map v25.
-import { encodeAbiParameters, keccak256, maxUint256, zeroAddress, getAddress, type Address } from "viem";
+import { encodeAbiParameters, encodePacked, keccak256, maxUint256, zeroAddress, getAddress, type Address } from "viem";
 import { read, readBulk, send, sendMany, labelAddress, fund, addr, bulk, abis, type Key, type Call } from "./chain";
 import {
   DAY, YEAR, RequestStatus, Step, CovenantStatus, BlockReason, ChallengeState, Option, OptionName, Holds, Action,
@@ -9,6 +9,7 @@ import {
 } from "./model";
 import type { Scenario, Behaviour, CountryConfig } from "./config";
 import { Control } from "./control";
+import { GEMS, CHECKS } from "./deploy";
 
 const N = (x: unknown) => Number(x);
 /** TR3 (wei) as a short figure. */
@@ -329,8 +330,8 @@ export class Engine {
         const L = LETTERS[letter++ % LETTERS.length];
         let first: Address | null = null;
         for (let v = 1; v <= c.verifiersPerOrg; v++) {
-          // the first member is invited by the Trust Admin; the rest by a member, calling as itself (FM p6)
-          const added = await this.addVerifier(ta, verifierOrg(c.code, i, o), first ?? ta, `${c.short}-${L}${v}`);
+          // the Trust Admin admits every member of its group itself (V12.1 §2)
+          const added = await this.addVerifier(ta, verifierOrg(c.code, i, o), ta, `${c.short}-${L}${v}`);
           first = first ?? added;
         }
       }
@@ -445,11 +446,12 @@ export class Engine {
       await this.challenges();
       this.nextChallengePass = t + DAY;
     }
-    if (t >= this.pausePass) {
+    // the records and gems (EcoOvercharge) exist only before V12.1b (D30)
+    if (GEMS && t >= this.pausePass) {
       await this.pauseOverdue();
       this.pausePass = t + 7 * DAY;
     }
-    if (t >= this.gemPass) {
+    if (GEMS && t >= this.gemPass) {
       await this.useGems();
       this.gemPass = t + 30 * DAY;
     }
@@ -461,8 +463,8 @@ export class Engine {
     let m = this.arrivalsOver() ? Infinity : this.nextArrival;
     for (const rid of this.requests) if (!this.done.has(rid)) m = Math.min(m, this.nextAt.get(rid) ?? m);
     if (this.openChallenges.some((c) => c !== 0n)) m = Math.min(m, this.nextChallengePass);
-    if (this.gemNext > 1n) m = Math.min(m, this.gemPass);
-    if (this.inTerm.size) m = Math.min(m, this.pausePass);
+    if (GEMS && this.gemNext > 1n) m = Math.min(m, this.gemPass);
+    if (GEMS && this.inTerm.size) m = Math.min(m, this.pausePass);
     // the next turn to come, for the keeper's placing
     for (const turn of this.turnOf.values()) if (turn > this.now) m = Math.min(m, turn + 1);
     if (this.b.claimDays > 0 && this.inTerm.size) m = Math.min(m, this.claimPass);
@@ -528,7 +530,8 @@ export class Engine {
     }
     // the six upfront fees: fees 3-5 only where the country's flow has their step (TR3 Model B item 16)
     const quoted = await read<bigint[]>("countries", "quote", [country, BigInt(land)]);
-    const fees = quoted.reduce((x, y) => x + y, 0n);
+    // and the check deposit, fee 1 again, held by EcoChecks (V12.1 §3.9)
+    const fees = quoted.reduce((x, y) => x + y, 0n) + (CHECKS ? quoted[0] : 0n);
     const g = await this.newGuardian(2n * fees + 1000n * 10n ** 18n);
     const ref = this.rand(3) === 0 ? this.patrons[this.rand(this.patrons.length)] : zeroAddress;
     const rid = N(await read("registry", "nextRequestId"));
@@ -586,6 +589,7 @@ export class Engine {
           await this.act(this.server, "deeds", "refundFees", [BigInt(rid)], "refundFees", rid);
         }
       }
+      await this.returnDeposit(rid);
       if (N(r.endReason) === COMPLETED) await this.term(rid, r.tokenId);
       else await this.finishCancelled(rid, r.tokenId);
       return;
@@ -661,8 +665,7 @@ export class Engine {
         return;
       }
       const score = 40 + this.rand(56);
-      if (await this.act(r.verifier, "registry", "submitVerification",
-        [BigInt(rid), score, 2 + this.rand(5), 1 + this.rand(3), h("title", rid), h("folios", rid), this.metadataOf(rid)], "submit", rid)) await this.noteTurn(rid);
+      if (await this.fileVerification(rid, r.verifier, score, "submit", "title", "folios")) await this.noteTurn(rid);
       this.nextAt.set(rid, t + DAY);
       return;
     }
@@ -683,7 +686,12 @@ export class Engine {
         await this.raise(option, BigInt(rid), rid, r.verifier, r.guardian, N(r.country));
         this.fate.set(rid, F.NORMAL);
       }
-      if (t <= verifiedAt + this.watchdog || r.challengeId !== 0n) { this.nextAt.set(rid, Math.min(t + 7 * DAY, verifiedAt + this.watchdog + 1)); return; }
+      // the check before the mint (V12.1 §3): hidden until revealed, and its W1A raised when the check is far off
+      // the Registry's hold: never (2^64 - 1) while the score is hidden or the check's W1A is due; else 2 days after the reveal
+      const held = BigInt(r.heldUntil ?? 0n);
+      if (CHECKS && held === 2n ** 64n - 1n) { await this.runCheck(rid, r, t); return; }
+      const opens = Math.max(verifiedAt + this.watchdog, N(held));
+      if (t <= opens || r.challengeId !== 0n) { this.nextAt.set(rid, Math.min(t + 7 * DAY, opens + 1)); return; }
       if (this.fate.get(rid) === F.ABANDON) {
         await this.act(r.guardian, "registry", "abandonRequest", [BigInt(rid)], "abandon", rid);
         this.nextAt.set(rid, t + DAY);
@@ -774,7 +782,10 @@ export class Engine {
       }
       if ((this.stepPlan.get(rid) ?? 0) > t) { this.nextAt.set(rid, this.stepPlan.get(rid)!); return; }
       // the verifier anchors the Deed; the land's Holder too from day 7 (FM p12)
-      const holderFrom = N(s.stepAt) + k.guardianAnchorFromDays * DAY + 60;
+      // the step's clock starts at the later of its opening and, for the flow's first step, the end of the request's
+      // last challenge (EcoDeeds._stepStart): a land placed while a watchdog challenge still runs waits for it
+      const ended = N(s.cursor) === 0 ? N(await read("challenge", "requestChallengeEndedAt", [BigInt(rid)])) : 0;
+      const holderFrom = Math.max(N(s.stepAt), ended) + k.guardianAnchorFromDays * DAY + 60;
       const by = this.rand(2) === 0 || !holderCan || (step === Step.DEED && t < holderFrom) ? r.verifier : holder;
       await this.act(by, "deeds", "recordDocument", [BigInt(rid), h(step === Step.AGREEMENT ? "agreement" : "deed", rid, N(s.cursor)), BigInt(t), `${this.shortOf(N(r.country))}-REG`], "recordDocument", rid);
     } else if (step === Step.RECORDING) {
@@ -816,7 +827,7 @@ export class Engine {
       // a frozen Holder takes no new covenant (FM P5): the mint waits for the unfreeze, a successor or the Council
       if (await this.q<boolean>("admin", "isFrozen", [holder])) { this.nextAt.set(rid, t + DAY); return; }
       // a reservation outlives its edition's close (V12.1, rule 9): it is minted and sold as any other
-      await this.act(r.guardian, "registry", "mint", [BigInt(rid), this.metadataOf(rid)], "mint", rid);
+      if (await this.act(r.guardian, "registry", "mint", [BigInt(rid), this.metadataOf(rid)], "mint", rid)) await this.returnDeposit(rid);
     } else if (step === Step.SALE) {
       await this.sale(rid, r, t);
     }
@@ -1203,8 +1214,7 @@ export class Engine {
       return;
     }
     const score = 40 + this.rand(56);
-    if (await this.act(r.verifier, "registry", "submitVerification",
-      [BigInt(rid), score, 2 + this.rand(5), 1 + this.rand(3), h("title again", rid), h("folios again", rid), this.metadataOf(rid)], "re-verify after the wait", rid)) {
+    if (await this.fileVerification(rid, r.verifier, score, "re-verify after the wait", "title again", "folios again")) {
       this.note("placed-late", rid, `#${rid} was placed more than a year after its verification: ${nameOf(r.verifier)} re-verifies its title and score (${score}) before its paper flow opens. A new watchdog runs; its place is kept.`);
     }
     this.nextAt.set(rid, t + this.watchdog + DAY);
@@ -1604,7 +1614,7 @@ export class Engine {
       this.note("gov", 0, `${first.name} gains another Trust Admin: the Council admits ${first.short}-TA${n}, which opens an organisation of two verifiers.`);
       this.added = await this.admitHolder(`${first.short.toLowerCase()}${n}`, first, holderOrg(first.code, n), `${first.short}-TA${n}`);
       const v1 = await this.addVerifier(this.added, verifierOrg(first.code, n, 1), this.added, `${first.short}-N1`);
-      if (v1) await this.addVerifier(this.added, verifierOrg(first.code, n, 1), v1, `${first.short}-N2`);
+      if (v1) await this.addVerifier(this.added, verifierOrg(first.code, n, 1), this.added, `${first.short}-N2`);
     } else if (y === 2) {
       this.note("gov", 0, "The Council records the Foundation's amended Articles on chain.");
       await this.vote(Action.RECORD_DOCUMENT, ["bytes32", "bytes32", "string"], [h("ARTICLES"), h("articles", t), "ipfs://articles"], "record the Articles");
@@ -1664,9 +1674,11 @@ export class Engine {
       await this.vote(Action.SET_COUNTRY_STATUS, ["uint16", "uint8"], [this.suspended, 1], "resume");
     } else if (y === 12) {
       const k = this.sc.contracts;
-      if (k.verifierPermille + 5 + k.taxPermille >= 1000) return;
-      this.note("gov", 0, `The Foundation proposes a new fee split: the verifier's share from ${k.verifierPermille / 10}% to ${(k.verifierPermille + 5) / 10}%, after a 48-hour timelock.`);
-      await this.act(this.foundation, "governance", "proposeFeeSplit", [this.feeWallet, k.verifierPermille + 5, k.taxPermille, k.foundationPermille], "proposeFeeSplit");
+      // the landowner keeps at least 90% of each price, locked (Final Structure §3): up 0.5% where that leaves room, else down
+      const v = k.verifierPermille + 5 + k.taxPermille <= 100 ? k.verifierPermille + 5 : k.verifierPermille - 5;
+      if (v <= 0) return;
+      this.note("gov", 0, `The Foundation proposes a new fee split: the verifier's share from ${k.verifierPermille / 10}% to ${v / 10}%, after a 48-hour timelock.`);
+      await this.act(this.foundation, "governance", "proposeFeeSplit", [this.feeWallet, v, k.taxPermille, k.foundationPermille], "proposeFeeSplit");
       this.feeSplitAt = t + 48 * 3600 + 1;
     } else if (y === 13) {
       const tid = await this.someActive();
@@ -1727,6 +1739,188 @@ export class Engine {
     const hs = this.countryHolders.get(country) ?? [];
     const ok = await Promise.all(hs.map((h) => this.holderCan(h)));
     return hs.find((_, i) => ok[i]) ?? zeroAddress;
+  }
+
+  // =====================================================================================
+  // The check before the mint (V12.1 §3; D29, D31)
+  // =====================================================================================
+
+  /** `n` days of the protocol year, as EcoChecks counts its clocks (Core.yearLength x n / 365). */
+  pd(n: number) { return Math.floor((this.sc.contracts.yearDays * DAY * n) / 365); }
+
+  /** Each filing's hidden score, as the verifier's device and the sealed back end keep it. */
+  hidden = new Map<number, { score: number; atAverage: number; salt: `0x${string}` }>();
+  /** When the Checker will file, step aside, or be lapsed. */
+  checkPlan = new Map<number, { at: number; kind: "file" | "aside" | "lapse" }>();
+  depositReturned = new Set<number>();
+
+  /** The verifier files with its score hidden: keccak256(score, scoreAtAverage, salt). */
+  async fileVerification(rid: number, v: Address, score: number, label: string, title: string, folios: string): Promise<boolean> {
+    if (!CHECKS) {
+      return this.act(v, "registry", "submitVerification",
+        [BigInt(rid), score, 2 + this.rand(5), 1 + this.rand(3), h(title, rid), h(folios, rid), this.metadataOf(rid)], label, rid);
+    }
+    // the score from the average of the readings, without the lower-end deduction or Significance: near the score
+    const atAverage = Math.max(1, Math.min(100, score + this.rand(9) - 4));
+    const salt = h("salt", rid, this.now);
+    const hash = keccak256(encodePacked(["uint8", "uint8", "bytes32"], [score, atAverage, salt]));
+    const ok = await this.act(v, "checks", "submitVerification",
+      [BigInt(rid), hash, 2 + this.rand(5), 1 + this.rand(3), h(title, rid), h(folios, rid), `ipfs://points/${rid}`], label, rid);
+    if (ok) { this.hidden.set(rid, { score, atAverage, salt }); this.checkPlan.delete(rid); }
+    return ok;
+  }
+
+  /** A group the back end's draw may pick: the country's, its Holder active and not frozen, not the verifier's, not
+   *  related to the land, with a verifier who takes work. */
+  async drawGroup(rid: number, country: number, verifier: Address): Promise<bigint> {
+    const own = await this.q<bigint>("admin", "orgOf", [verifier]);
+    const related = (await read<bigint[]>("checks", "relatedOrgs", [BigInt(rid)])).map(BigInt);
+    const vs = this.countryVerifiers.get(country) ?? [];
+    const orgs = await Promise.all(vs.map((v) => this.q<bigint>("admin", "orgOf", [v])));
+    const ok = await Promise.all(vs.map(async (v, i) => orgs[i] !== own && !related.includes(orgs[i])
+      && (await this.q<boolean>("admin", "takesWork", [v])) && this.holderCan(await this.q<Address>("admin", "holderOf", [v]))));
+    const pool = [...new Set(orgs.filter((_, i) => ok[i]))];
+    return pool.length ? pool[this.rand(pool.length)] : 0n;
+  }
+
+  /** The check's next step for a filed land. The server draws, a Checker confirms and files, the server reveals. */
+  async runCheck(rid: number, r: any, t: number) {
+    const c = await read("checks", "getCheck", [BigInt(rid)]);
+    const phase = N(c.phase);
+    const hid = this.hidden.get(rid);
+    const country = N(r.country);
+    if (!hid) { this.nextAt.set(rid, t + 7 * DAY); return; } // filed from the screen: its filer reveals it
+    if (phase === 1) {
+      // FILED: from 24 hours after the filing the back end draws; a land always checked and not yet checked is drawn
+      const from = N(c.filedAt) + this.pd(1);
+      if (t < from) { this.nextAt.set(rid, from + 60); return; }
+      const must = !c.checkedBefore && (await read<boolean>("checks", "mustCheck", [BigInt(rid)]));
+      const H = N(await read("checks", "hectareYearsPerCheck"));
+      const hy = (N(r.landUnits) * N(r.termYears)) / 10_000;
+      const drawn = must || (!c.checkedBefore && this.rand(1_000_000) < Math.min(1, hy / H) * 1_000_000);
+      const org = drawn ? await this.drawGroup(rid, country, r.verifier) : 0n;
+      if (drawn && org === 0n) { this.nextAt.set(rid, t + this.pd(1)); return; }
+      if (await this.act(this.server, "checks", "recordDraw", [BigInt(rid), org], drawn ? "draw" : "not drawn", rid)) {
+        this.note("check", rid, drawn
+          ? `#${rid}'s score is hidden: the draw offers its check to group ${org}.`
+          : `#${rid} is not drawn for a check (${hy.toFixed(1)} of ${H} hectare-years): its score will be revealed.`);
+      }
+      this.nextAt.set(rid, t + (drawn ? Math.min(3600 + this.rand(20) * 3600, this.pd(1) / 2) : 3600));
+      return;
+    }
+    if (phase === 3 && getAddress(c.checker) === zeroAddress) {
+      // DRAWN, no Checker yet: the drawn group's verifiers have 24 hours; after 3 days of draws, any other group's.
+      // An hour's margin at each edge, so the call is mined inside it
+      const offerEnds = N(c.offeredAt) + this.pd(1), opensAt = N(c.firstDrawAt) + this.pd(3);
+      const group = BigInt(c.group), offerOpen = group !== 0n && t + 3600 <= offerEnds;
+      const open = t >= opensAt + 3600;
+      if (offerOpen || open) {
+        const vs = await this.eligibleCheckers(rid, country, r, offerOpen && !open ? group : 0n);
+        // most groups answer; some let the offer pass
+        if (vs.length && this.rand(100) < 80) {
+          const v = vs[this.rand(vs.length)];
+          if (await this.act(v, "checks", "confirmCheck", [BigInt(rid)], "confirm check", rid)) {
+            const k = this.rand(100);
+            const kind = k < 4 ? "aside" : k < 7 ? "lapse" : "file";
+            // within its 21 days (filing or stepping aside), or past them for a lapse
+            const at = kind === "lapse" ? t + this.pd(21) + 3600 : t + this.pd(1) + this.rand(Math.max(1, this.pd(kind === "aside" ? 10 : 18)));
+            this.checkPlan.set(rid, { at, kind });
+            this.note("check", rid, `${nameOf(v)} takes the check of #${rid}${open && !offerOpen ? ", the offer now open to every other group" : ""}.`);
+            this.nextAt.set(rid, at);
+            return;
+          }
+        }
+        if (offerOpen) { this.nextAt.set(rid, offerEnds + 60); return; }
+        if (!open && t < opensAt + 3600 && group !== 0n && t <= offerEnds) { this.nextAt.set(rid, offerEnds + 60); return; }
+      }
+      // the offer passed unanswered (or the Checker left): the back end draws again, the silent group included -- once
+      // the offer has passed
+      if (group !== 0n && t <= offerEnds) { this.nextAt.set(rid, offerEnds + 60); return; }
+      const org = await this.drawGroup(rid, country, r.verifier);
+      if (org !== 0n) await this.act(this.server, "checks", "recordDraw", [BigInt(rid), org], "redraw", rid);
+      this.nextAt.set(rid, t + 3600 + this.rand(20) * 3600);
+      return;
+    }
+    if (phase === 3) {
+      const checker = getAddress(c.checker);
+      const deadline = N(c.confirmedAt) + this.pd(21);
+      let plan = this.checkPlan.get(rid) ?? { at: t, kind: "file" as const };
+      if (t < plan.at) { this.nextAt.set(rid, plan.at); return; }
+      this.checkPlan.delete(rid);
+      // its 21 days are up: whatever it meant to do, it is lapsed
+      if (t + 3600 > deadline && plan.kind !== "lapse") {
+        if (t <= deadline) { this.nextAt.set(rid, deadline + 3600); this.checkPlan.set(rid, { at: deadline + 3600, kind: "lapse" }); return; }
+        plan = { at: t, kind: "lapse" };
+      }
+      if (plan.kind === "aside") {
+        if (await this.act(checker, "checks", "stepAside", [BigInt(rid), "a tie, found on the way"], "step aside", rid)) {
+          this.note("check", rid, `${nameOf(checker)} steps aside from #${rid}'s check, unflagged; the land is drawn again.`);
+        }
+      } else if (plan.kind === "lapse") {
+        if (await this.act(this.server, "checks", "lapseCheck", [BigInt(rid)], "lapse check", rid)) {
+          this.note("check", rid, `${nameOf(checker)} let its 21 days on #${rid}'s check pass: flagged and not paid; the land is drawn again.`);
+        }
+      } else {
+        // one check in ten lands more than T from the verifier's scoreAtAverage
+        const far = this.rand(10) === 0;
+        const b = Math.max(1, Math.min(100, far ? (hid.atAverage > 50 ? hid.atAverage - 15 - this.rand(10) : hid.atAverage + 15 + this.rand(10))
+          : hid.atAverage + this.rand(13) - 6));
+        if (await this.act(checker, "checks", "checkVerification", [BigInt(rid), b, `ipfs://check/${rid}`], "file check", rid)) {
+          this.note("check", rid, `${nameOf(checker)} files its check of #${rid} (scoreAtAverage ${b}) and is paid the deposit.`);
+        }
+      }
+      this.nextAt.set(rid, t + 3600);
+      return;
+    }
+    if (phase === 2 || phase === 4) {
+      // NOT_DRAWN or CHECKED: the sealed back end reveals the score
+      if (await this.act(this.server, "checks", "revealVerification",
+        [BigInt(rid), hid.score, hid.atAverage, hid.salt, this.metadataOf(rid)], "reveal", rid)) {
+        this.note("check", rid, `#${rid}'s score is revealed: ${hid.score} (scoreAtAverage ${hid.atAverage}${phase === 4 ? `, the check's ${N(c.checkScore)}` : ""}).`);
+      }
+      this.nextAt.set(rid, t + 3600);
+      return;
+    }
+    if (phase === 5 && c.raiseDue) {
+      // more than T apart: anyone raises the W1A, the Checker its challenger; it waits for another challenge to end
+      if (r.challengeId !== 0n) { this.nextAt.set(rid, t + DAY); return; }
+      const cid = await read<bigint>("challenge", "nextChallengeId");
+      if (await this.act(this.server, "checks", "raiseFromCheck", [BigInt(rid)], "raise from check", rid)) {
+        // the contract raised it: it is decided or lapses, never withdrawn
+        let o = this.pick(this.b.preMintOutcomes);
+        if (o === Outcome.WITHDRAW) o = Outcome.DISMISS;
+        this.plan.set(cid, o);
+        this.challengeOf.set(cid, rid);
+        this.openChallenges.push(cid);
+        this.nextChallengePass = Math.min(this.nextChallengePass, this.now + DAY);
+        this.note("challenge", rid, `The check of #${rid} differs by more than the tolerance: challenge ${cid} (W1A) is raised with ${nameOf(c.checker)} as challenger. The panel will find it ${OutcomeName[o]}.`);
+      }
+      this.nextAt.set(rid, t + DAY);
+      return;
+    }
+    this.nextAt.set(rid, t + DAY);
+  }
+
+  /** Verifiers who may confirm the check: eligible as for a claim, independent of the land's verifier, and of `group`
+   *  when one is named. */
+  async eligibleCheckers(rid: number, country: number, r: any, group: bigint): Promise<Address[]> {
+    const vs = (this.countryVerifiers.get(country) ?? []).filter((v) => v !== getAddress(r.guardian) && v !== getAddress(r.barred));
+    const ok = await Promise.all(vs.map(async (v) => {
+      if (group !== 0n && (await this.q<bigint>("admin", "orgOf", [v])) !== group) return false;
+      if (!(await this.q<boolean>("admin", "takesWork", [v])) || !(await this.q<boolean>("admin", "independentOf", [v, r.verifier]))) return false;
+      if (await read<boolean>("checks", "isRelated", [BigInt(rid), v])) return false;
+      return this.holderCan(await this.q<Address>("admin", "holderOf", [v]));
+    }));
+    return vs.filter((_, i) => ok[i]);
+  }
+
+  /** The back end's keeper: an unused check deposit back to the landowner, once minted or ended. */
+  async returnDeposit(rid: number) {
+    if (!CHECKS || this.depositReturned.has(rid)) return;
+    this.depositReturned.add(rid);
+    if (BigInt(await read("checks", "deposit", [BigInt(rid)])) > 0n) {
+      await this.act(this.server, "checks", "returnDeposit", [BigInt(rid)], "return deposit", rid);
+    }
   }
 
   async pickVerifier(country: number, barred: Address, lapsed: Address, guardian: Address): Promise<Address> {
@@ -1804,11 +1998,13 @@ export class Engine {
     await fund(recruit);
     await this.identify(recruit);
     await this.act(recruit, "admin", "acceptAgreement", [Agreement.ENGAGEMENT, h("engagement agreement v1")], "engagement agreement");
-    const org = BigInt(3_000_000 + this.recruits); // a new organisation: the Trust Admin invites its first member
+    // into the Trust Admin's one group (V12.1 §2); a new organisation only if it has none yet
+    const group = await this.q<bigint>("admin", "groupOf", [hcur]);
+    const org = group !== 0n ? group : BigInt(3_000_000 + this.recruits);
     if ((await send(hcur, "admin", "addVerifier", [recruit, org, hcur, "ipfs://org", "ipfs://accreditation"])).ok) {
       this.wrote("admin");
       vs.push(recruit);
-      this.note("recruited", 0, `${nameOf(hcur)} has no verifier free for the seat, and admits ${name} in a new organisation.`);
+      this.note("recruited", 0, `${nameOf(hcur)} has no verifier free for the seat, and admits ${name} to its group.`);
       return recruit;
     }
     return zeroAddress;

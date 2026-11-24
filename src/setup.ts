@@ -83,7 +83,7 @@ const COUNTRY_COLS: { key: keyof CountryConfig; label: string; w?: string; min?:
   { key: "registrationFixed", label: "Fee 5: fixed", min: 0 }, { key: "registrationPerHa", label: "Fee 5 per ha", min: 0 },
   { key: "typicalHa", label: "Typical plot (ha)", min: 0.01 }, { key: "largestHa", label: "Largest plot (ha)", min: 0.01 },
   { key: "valuePerHaYear", label: "Value per ha a year", min: 0 },
-  { key: "holders", label: "Trust Admins", min: 1, max: 9 }, { key: "orgsPerHolder", label: "Orgs each", min: 1, max: 9 },
+  { key: "holders", label: "Trust Admins", min: 1, max: 9 }, { key: "orgsPerHolder", label: "Orgs each", min: 1, max: 1 },
   { key: "verifiersPerOrg", label: "Verifiers per org", min: 1, max: 4 }, { key: "weight", label: "Share of arrivals", min: 0 },
 ];
 
@@ -208,7 +208,7 @@ export function mountSetup(root: HTMLElement, onStart: (c: Choice) => void, stat
       const iso = ALL_COUNTRIES.find(([n]) => n === code);
       const [name, short] = KNOWN_COUNTRIES[code] ?? (iso ? [iso[2], iso[1]] : [`Country ${code}`, `C${code}`.slice(0, 3)]);
       sc.countries.push({ code, name, short, flowId: 2, minTerm: 3, maxTerm: 99, listingDays: 358, postSaleDays: 0, baseFee: 0,
-        powerFee: 20, agreementFee: 20, registrationFixed: 30, registrationPerHa: 2, typicalHa: 10, largestHa: 500, valuePerHaYear: 50, holders: 2, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 20 });
+        powerFee: 20, agreementFee: 20, registrationFixed: 30, registrationPerHa: 2, typicalHa: 10, largestHa: 500, valuePerHaYear: 50, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 20 });
       persist(); render();
       return;
     }
