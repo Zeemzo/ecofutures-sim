@@ -1394,6 +1394,16 @@ for (const e of events) {
     // the vault keeps every payment a coin refused, from any contract, in its owed purse: not a transfer to the payee
     case "vault.Owed": pay(e.tx, a.to, -B(a.amount)); break;
     case "vault.Claimed": pay(e.tx, a.to, B(a.amount)); break;
+    // a change of payee waits seven days in the vault (D34): the share the Bank reports is parked, not sent, and is paid
+    // to whoever takes the slot when the change is settled, refused or withdrawn
+    case "vault.Parked": {
+      const tid = B(a.tokenId), slot = N(a.slot), ac = accts.get(tid);
+      const rel = inTx(e, "bank.InstalmentsReleased", (x) => B(x.a.tokenId) === tid)[0];
+      const credited = slot === 0 ? (ac?.shareToPatron ? owners.get(tid) ?? Z : rel?.a.payout.guardian ?? Z) : slot === 1 ? rel?.a.payout.holder ?? inTx(e, "bank.HolderFeeReleased", () => true)[0]?.a.successor ?? Z : split.wallet;
+      pay(e.tx, credited, -B(a.amount));
+      break;
+    }
+    case "vault.ParkedPaid": pay(e.tx, a.to, B(a.amount)); break;
     case "bank.PaymentClaimed": pay(e.tx, a.to, B(a.amount)); break;
 
     // ---- the term's money ----
@@ -1530,7 +1540,9 @@ for (const e of events) {
         const c = cov(tid)!, owner = owners.get(tid) ?? Z;
         // never sold (closed, or cancelled before its sale): only forfeits, to the landowner (item 3)
         const toLandowner = c.status === CovenantStatus.ENDED || c.status === CovenantStatus.CLOSED || (c.status === CovenantStatus.CANCELLED && c.termStart === 0);
-        sweep.test(amt === pl.pool && ((toLandowner && L(a.to) === c.guardian) || (c.status === CovenantStatus.CANCELLED && c.termStart !== 0 && L(a.to) === owner)), R(tid),
+        // after a lapsed accession (G7) the landowner's share is the patron's, and so is what is left of the pool
+        const toPatron = !!accts.get(tid)?.shareToPatron;
+        sweep.test(amt === pl.pool && ((toLandowner && L(a.to) === (toPatron ? owner : c.guardian)) || (c.status === CovenantStatus.CANCELLED && c.termStart !== 0 && L(a.to) === owner)), R(tid),
           () => `swept ${usd(amt)} of ${usd(pl.pool)} to ${short(a.to)} with the covenant at status ${c.status}`);
         sweepOf.add(tid);
       }

@@ -2,8 +2,9 @@
 // deployed with that configuration, the run, and the audit that reads the configuration back from the chain and
 // checks the contracts enforced exactly it. Writes sim/out/matrix/<name>/{config.json,run.log,audit.json}.
 //
-//   npx tsx scripts/matrix.ts            all of them, four at a time
+//   npx tsx scripts/matrix.ts            all of them, four at a time (the fleet: hours; before a release)
 //   npx tsx scripts/matrix.ts fees late  just these
+//   npx tsx scripts/matrix.ts paths      the quick check (minutes): a few covenants each, every one sent down one path
 import { spawn, execSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { SCENARIOS, cloneScenario, validate, type Scenario } from "../src/config";
@@ -72,8 +73,36 @@ for (const s of SCENARIOS) {
   cases.push({ name: s.id, what: "The least V12.1 allows: three Trust Admins a country, each with a group of one verifier, so every claim, attestation and challenge comes from the other two groups.", scenario: s, years: 10 });
 }
 
+// ---- the quick check: a handful of covenants each, every one forced down one path (not drawn at random) ----
+const paths: Case[] = [];
+{
+  const path = (name: string, what: string, b: Partial<Scenario["behaviour"]>, years = 12, country?: number) => {
+    const s = base("one");
+    s.id = name; s.name = name;
+    Object.assign(s.behaviour, { maxRequests: 3, maxTermYears: 6 }, b);
+    if (country) for (const c of s.countries) c.weight = c.code === country ? 100 : 0;
+    paths.push({ name, what, scenario: s, years });
+  };
+  path("path-clean", "Three covenants, nothing going wrong, every term run to its end.", {});
+  path("path-premint", "Every verification challenged before the mint, every outcome possible.", { maxRequests: 6, preMintChallengePct: 100, preMintOutcomes: [1, 1, 1, 1] });
+  path("path-upheld", "Every review window challenged and every challenge upheld, each option possible: 3A (restore or early end), 3B, 3C, 3D.",
+    { maxRequests: 6, attestPct: 0, challengePct: 100, termOutcomes: [0, 1, 0, 0], termOptions: [1, 1, 1, 1] });
+  path("path-term-other", "Every review window challenged, then dismissed, lapsed or withdrawn.", { maxRequests: 4, attestPct: 0, challengePct: 100, termOutcomes: [1, 0, 1, 1] });
+  path("path-breach", "A breach at every other re-verification, cured, with the Holder's set-off filed; some blocks challenged as wrong (3E).",
+    { blockPermille: 500, cancelOfBlockPct: 0, wrongBlockPct: 30, enforcementPct: 100 });
+  path("path-sale-accede", "The land is sold during the term and the buyer accedes: the landowner's share moves to the buyer after the vault's seven days.", { landSalePermille: 400, accedePct: 100 });
+  path("path-sale-lapse", "The land is sold and the buyer never accedes: the landowner's share goes to the patron.", { landSalePermille: 400, accedePct: 0 });
+  path("path-heir", "The Council switches the payee (an heir) during the term.", { payeeSwitchPermille: 400 });
+  path("path-resale", "Every EFT resold during the term.", { resalePct: 100 });
+  path("path-market", "Unsold EFTs, late identity checks and failed ones.", { maxRequests: 6, unsoldPct: 30, kycLatePct: 60, kycFailPct: 50 });
+  path("path-late", "Verifiers late or absent and attestors rare: reseats and release halts.", { onTimePct: 0, littleLatePct: 50, attestPct: 20 });
+  path("path-governance", "The governance calendar with covenants in flight: a Trust Admin frozen, removed and replaced, a country suspended, a power revoked.",
+    { maxRequests: 8, arrivalsPerYear: 3, governanceCalendar: true });
+  path("path-b", "Brazil: path B, recordings missing or unattested.", { maxRequests: 4, pathBLapseNothingPct: 30, pathBLapseUnattestedPct: 30 }, 12, 76);
+}
+
 const only = process.argv.slice(2);
-const todo = only.length ? cases.filter((c) => only.includes(c.name)) : cases;
+const todo = only.includes("paths") ? paths : only.length ? [...cases, ...paths].filter((c) => only.includes(c.name)) : cases;
 for (const c of todo) {
   const problems = validate(c.scenario);
   if (problems.length) { console.error(`${c.name}: ${problems.join("; ")}`); process.exit(1); }
@@ -120,7 +149,9 @@ async function one(c: Case, port: number) {
 }
 
 const queue = [...todo];
-await Promise.all([8601, 8602, 8603, 8604].map(async (port) => {
+// MATRIX_PORT moves the four anvils, so a quick check can run beside a fleet run (each kills what holds its ports)
+const P0 = Number(process.env.MATRIX_PORT ?? 8601);
+await Promise.all([P0, P0 + 1, P0 + 2, P0 + 3].map(async (port) => {
   for (let c = queue.shift(); c; c = queue.shift()) await one(c, port);
 }));
 console.log("done");

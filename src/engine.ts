@@ -9,7 +9,7 @@ import {
 } from "./model";
 import type { Scenario, Behaviour, CountryConfig } from "./config";
 import { Control } from "./control";
-import { GEMS, CHECKS } from "./deploy";
+import { GEMS, CHECKS, VAULT } from "./deploy";
 
 const N = (x: unknown) => Number(x);
 /** TR3 (wei) as a short figure. */
@@ -1101,6 +1101,10 @@ export class Engine {
     if (due !== 0) { const va = this.verifyAt.get(tid)!; next = Math.min(next, va > t ? va : t + 7 * DAY); }
     if (!windowClosed) next = Math.min(next, N(w.closesAt) + 1);
 
+    // ---- a change of payee waiting its seven days (D34): settled when due ----
+    const payeeAt = await this.settlePayees(tid);
+    if (payeeAt) next = Math.min(next, payeeAt);
+
     // ---- once a year: TR3, resale, the land ----
     if (t >= (this.yearlyAt.get(tid) ?? 0)) {
       this.yearlyAt.set(tid, t + YEAR);
@@ -1156,11 +1160,27 @@ export class Engine {
     this.nextAt.set(rid, t + DAY + this.rand(5) * DAY);
   }
 
+  /** A change of payee waits seven days in the vault, its shares parked (D34): the keeper settles each one when due.
+   *  Returns when the next still waiting is due (0: none). */
+  async settlePayees(tid: bigint): Promise<number> {
+    if (!VAULT) return 0;
+    let next = 0;
+    for (let slot = 0; slot < 3; slot++) {
+      const [, to, at] = await read<[Address, Address, bigint, bigint]>("vault", "payeeOf", [tid, slot]);
+      if (to === zeroAddress) continue;
+      if (N(at) <= this.now) await this.act(this.keeper, "vault", "settle", [tid, slot], "settlePayee");
+      else next = next === 0 ? N(at) : Math.min(next, N(at));
+    }
+    return next;
+  }
+
   /** After the End Date: the review pool and the last TR3 (the record's last gem pair is made at closeTerm). */
   async afterEnd(rid: number, tid: bigint, st: any) {
     const t = this.now;
     const w = st.w;
     if (N(w.openedAt) !== 0 && t <= N(w.closesAt)) { this.nextAt.set(rid, N(w.closesAt) + 1); return; }
+    const payeeAt = await this.settlePayees(tid); // a change of payee still waiting is paid when due, before the sweep
+    if (payeeAt) { this.nextAt.set(rid, payeeAt); return; }
     if ((await read<bigint>("challenge", "poolBalance", [tid])) !== 0n) {
       if (!(await this.act(this.keeper, "challenge", "sweepReviewPool", [tid], "sweep", rid))) { this.nextAt.set(rid, t + 7 * DAY); return; }
     }
