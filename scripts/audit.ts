@@ -246,12 +246,20 @@ const trancheSplit = (tranche: bigint, vp: bigint, tax: bigint, fnd: bigint) => 
 const fib = (n: number) => { let a = 0n, b = 1n; if (n === 0) return 0n; for (let i = 1; i < n; i++) [a, b] = [b, a + b]; return b; };
 const LAST_EDITION = 32, LAST_STEP = 32, MAX_EDITIONS = 32;
 const PER_EDITION = 10_000_000n * WAD;
-const MAX_SUPPLY = BigInt(LAST_EDITION) * PER_EDITION;
+// V12.1b (EcoLadder): the reward held from Edition 24; Edition 25 holds 10,000,000 TR3, each later edition what the two
+// before it held (u_k = F(k - 23)), in TR3, land and title limit: 1,110,000,000 TR3 in all
+const HELD_FROM = 24;
+const MAX_SUPPLY = 1_110_000_000n * WAD;
 const MAX_BASE = 1_000_000n * WAD;
 const stepOf = (n: number) => (n < LAST_STEP ? n : LAST_STEP);
-const capOf = (n: number) => { const k = stepOf(n); return editionScale * fib(Math.min(k, 10)) * fib(k); };
-// a title takes at most 100 x F(k) hectare-years in edition n: 1,000,000 x F(k) square-metre-years
-const limitOf = (n: number) => 1_000_000n * fib(stepOf(n));
+const unitsOf = (n: number) => { const k = stepOf(n); return k <= HELD_FROM ? 1n : fib(k - (HELD_FROM - 1)); };
+const tr3Of = (n: number) => PER_EDITION * unitsOf(n);
+// the square-metre-years that earn PER_EDITION at edition n's reward
+const perUnit = (n: number) => { const h = Math.min(stepOf(n), HELD_FROM); return editionScale * fib(Math.min(h, 10)) * fib(h); };
+const capOf = (n: number) => perUnit(n) * unitsOf(n);
+// a title takes at most 100 x F(k) hectare-years in edition n to Edition 24, then 4,636,800 x u_k
+const limitOf = (n: number) => 1_000_000n * fib(Math.min(stepOf(n), HELD_FROM)) * unitsOf(n);
+const tr3After = (n: number) => { let t = 0n; for (let k = n + 1; k <= LAST_EDITION; k++) t += tr3Of(k); return t; };
 
 // =====================================================================================
 // The checks, in the order they are reported. Each names the rule and its source.
@@ -1700,7 +1708,7 @@ for (const e of events) {
       const filling = n === 1 || inTx(e, "editions.Placed", (x) => x.ord > e.ord && N(x.a.edition) === n - 1).length > 0;
       cls.test(n === ed + 1 && n <= LAST_EDITION && at === t && filling && !ladderFull, `edition ${n}`,
         () => `opened ${date(at)} after edition ${ed}${filling ? "" : ", with no placement filling it"}${ladderFull ? ", the ladder full" : ""}`);
-      edRoom[n] = PER_EDITION; edOpened[n] = at; ed = n;
+      edRoom[n] = tr3Of(n); edOpened[n] = at; ed = n;
       break;
     }
     case "editions.LadderFull": {
@@ -1741,17 +1749,21 @@ for (const e of events) {
       // the open edition when it was placed: an edition its placement filled opened just before this event, and the
       // next land in turn was chosen before that
       const opened = inTx(e, "editions.EditionOpened", (x) => x.ord < e.ord && N(x.a.edition) === k + 1).length > 0;
-      const open = opened ? k : ed, room = edRoom[k], cap = capOf(k);
-      // the land cap: no land takes more than 1,000,000 TR3 (only below the production scale does a title need more)
-      let need = p ? (p.ly * PER_EDITION) / cap : 0n;
+      const open = opened ? k : ed, room = edRoom[k];
+      // V12.1b: the step-ups of the whole term are part of the allocation, A = B x m / 110 with m = 109 + n blocks
+      // (EcoEditions._place); the land cap: no land takes more than 1,000,000 TR3
+      const m = BigInt(109 + Math.floor((p?.years ?? 3) / 3));
+      const stepped = (ly: bigint, n: number) => (ly * PER_EDITION * m) / (perUnit(n) * 110n);
+      let need = p ? stepped(p.ly, k) : 0n;
       if (need > MAX_BASE) need = MAX_BASE;
       const next = nextInTurn(t, open);
       let wa = need, wrE = 0, wr = 0n;
       if (need > room) {
         wa = room;
         if (!(ladderFull || k === LAST_EDITION)) {
-          const used = (room * cap + PER_EDITION - 1n) / PER_EDITION;
-          wrE = k + 1; wr = p && p.ly > used ? ((p.ly - used) * PER_EDITION) / capOf(k + 1) : 0n;
+          const per = PER_EDITION * m;
+          const used = (room * 110n * perUnit(k) + per - 1n) / per;
+          wrE = k + 1; wr = p && p.ly > used ? stepped(p.ly - used, k + 1) : 0n;
           if (wa + wr > MAX_BASE) wr = MAX_BASE - wa;
         }
       }
@@ -2222,14 +2234,14 @@ for (const p of places.values()) {
   trSup.test(B(supply) === claimedEv && B(supply) === B(mp) + B(mg) + B(mr), "TREE", () => `supply ${usd(B(supply))}, claims ${usd(claimedEv)}, minted to the three parties ${usd(B(mp) + B(mg) + B(mr))}`);
   const room = edRoom[ed];
   const parts: [string, bigint, bigint][] = [
-    ["unallocated", B(sp.unallocated), BigInt(LAST_EDITION - ed) * PER_EDITION], ["open room", B(sp.openRoom), ladderFull ? 0n : room],
+    ["unallocated", B(sp.unallocated), tr3After(ed)], ["open room", B(sp.openRoom), ladderFull ? 0n : room],
     ["room after 32", B(sp.roomAfter32), ladderFull ? room : 0n], ["placed, not active", B(sp.placedOpen), placedOpenEv],
     ["unstreamed", B(sp.unstreamed), unstreamedEv], ["owed", B(sp.owed), releasedEv - claimedEv], ["minted", B(sp.minted), claimedEv],
     ["records and gems", B(sp.held), poolEv], ["committed", B(sp.committed), committedEv],
   ];
   for (const [what, chain, ev] of parts) brk.test(chain === ev, what, () => `the chain has ${usd(chain)}, the events give ${usd(ev)}`);
   const sum = parts.reduce((x, p) => x + p[1], 0n), sumEv = parts.reduce((x, p) => x + p[2], 0n);
-  brk.test(sum === MAX_SUPPLY && sumEv === MAX_SUPPLY, "320,000,000", () => `the chain's parts sum to ${usd(sum)}, the events' to ${usd(sumEv)}`);
+  brk.test(sum === MAX_SUPPLY && sumEv === MAX_SUPPLY, "1,110,000,000", () => `the chain's parts sum to ${usd(sum)}, the events' to ${usd(sumEv)}`);
   // what is claimable counts what has streamed and not yet settled; owed is what has been released (C9)
   brk.test(B(sp.owed) === claimable - pendingNow, "owed", () => `owed ${usd(B(sp.owed))}; the covenants have ${usd(claimable)} claimable, ${usd(pendingNow)} of it not yet settled`);
   observations.tr3 = Object.fromEntries(parts.map(([k, v]) => [k, usd(v)]));

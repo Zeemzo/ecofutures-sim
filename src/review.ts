@@ -52,19 +52,22 @@ export function deploymentHtml(sc: Scenario): string {
 
 /** The 32 editions at an edition scale (square-metre-years per F(min(k, 10)) x F(k); TR3 Model 4). */
 function editionsHtml(scale: number): string {
-  let totalHa = 0;
+  let totalHa = 0, totalTr3 = 0;
   const rows = Array.from({ length: LAST_EDITION }, (_, i) => {
-    const n = i + 1, F = fib(n), G = fib(Math.min(n, 10));
-    const ha = (scale * G * F) / 10_000; // the edition's size in hectare-years
-    totalHa += ha;
-    return `<tr><td class="num">${n}</td><td class="num">${num(G)} × ${num(F)}</td><td class="num">${num(ha, 2)}</td><td class="num">${rate(TR3_PER_EDITION / ha)}</td>
-      <td class="num">${num(Math.floor((1_000_000 * F) / 3) / 10_000, 2)} ha</td><td class="num">${num(100 * F)}</td><td class="num">${num((scale * G) / 1_000_000, 2)}</td></tr>`;
+    // V12.1b: the reward held from Edition 24; from Edition 25 each edition holds u = F(n - 23) times Edition 24's land,
+    // TR3 and title limit (1, 1, 2, 3 ... 34)
+    const n = i + 1, h = Math.min(n, 24), F = fib(h), G = fib(Math.min(h, 10)), u = n <= 24 ? 1 : fib(n - 23);
+    const ha = (scale * G * F * u) / 10_000; // the edition's size in hectare-years
+    const tr3 = TR3_PER_EDITION * u;
+    totalHa += ha; totalTr3 += tr3;
+    return `<tr><td class="num">${n}</td><td class="num">${num(G)} × ${num(F)}${u > 1 ? ` × ${u}` : ""}</td><td class="num">${num(ha, 2)}</td><td class="num">${rate(tr3 / ha)}</td>
+      <td class="num">${num(Math.floor((1_000_000 * F * u) / 3) / 10_000, 2)} ha</td><td class="num">${num(100 * F * u)}</td><td class="num">${num((scale * G) / 1_000_000, 2)}</td></tr>`;
   }).join("");
   const production = scale === 10_000_000;
   return `<fieldset><legend>The 32 editions</legend>
-    <p class="note">At an edition scale of ${num(scale)}${production ? " (production)" : `, ${num(scale / 10_000_000, 4)} × production`}. Each edition gives 10,000,000 TR3 to land across F(min(n, 10)) × F(n) units of the scale (square-metre-years): the genesis squares to Edition 9, then each edition divides the reward by 1.618. A land is placed in its turn -- the later of 65 days after its sign-up and its watchdog's close -- in the open edition, its allocation fixed then; one needing more than the room left takes it and the rest at the next edition's reward, which opens; one over the open edition's title limit waits for the first edition that takes it. No edition closes on time, and room that comes back (a released place, an early end, a pair's excess) goes to the open edition. After Edition 32 fills, land waits for returned room: 320,000,000 TR3 in all, nothing ever burned. TR3 at a score of 100; a land takes at most 1,000,000.</p>
+    <p class="note">At an edition scale of ${num(scale)}${production ? " (production)" : `, ${num(scale / 10_000_000, 4)} × production`}. Editions 1 to 25 give 10,000,000 TR3 to land, Edition n to 24 across F(min(n, 10)) × F(n) units of the scale (square-metre-years): the genesis squares to Edition 9, then each edition divides the reward by 1.618 until Edition 24, where it is held. From Edition 26 each edition holds what the two before it held, in TR3, land and title limit (V12.1b). A land's rate rises by 1/55 of its starting rate each 3 years, the step-ups of its whole term part of its allocation. A land is placed in its turn -- the later of 65 days after its sign-up and its watchdog's close -- in the open edition, its allocation fixed then; one needing more than the room left takes it and the rest at the next edition's reward, which opens; one over the open edition's title limit waits for the first edition that takes it. No edition closes on time, and room that comes back (a released place, an early end, a pair's excess) goes to the open edition. After Edition 32 fills, land waits for returned room: 1,110,000,000 TR3 in all, nothing ever burned. TR3 at a score of 100; a land takes at most 1,000,000.</p>
     <div class="table editions"><table><thead><tr><th>Edition</th><th>F(min(n, 10)) × F(n)</th><th>Holds (ha·yr)</th><th>TR3 per ha·yr</th><th>Largest plot</th><th>ha × years per title, at most</th><th>Full-size titles to fill</th></tr></thead>
-      <tbody>${rows}<tr class="total"><td colspan="2">All 32</td><td class="num">${num(totalHa, 2)}</td><td colspan="4">${num(TR3_PER_EDITION * LAST_EDITION)} TR3 in all</td></tr></tbody></table></div>
+      <tbody>${rows}<tr class="total"><td colspan="2">All 32</td><td class="num">${num(totalHa, 2)}</td><td colspan="4">${num(totalTr3)} TR3 in all</td></tr></tbody></table></div>
   </fieldset>`;
 }
 
