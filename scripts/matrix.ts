@@ -2,7 +2,8 @@
 // deployed with that configuration, the run, and the audit that reads the configuration back from the chain and
 // checks the contracts enforced exactly it. Writes sim/out/matrix/<name>/{config.json,run.log,audit.json}.
 //
-//   npx tsx scripts/matrix.ts            all of them, four at a time (the fleet: hours; before a release)
+//   npx tsx scripts/matrix.ts            the fleet, four at a time (hours; before a release), without fill and edition-race
+//   npx tsx scripts/matrix.ts fill       a heavy one (~30 GB) by itself; never both together
 //   npx tsx scripts/matrix.ts fees late  just these
 //   npx tsx scripts/matrix.ts paths      the quick check (minutes): a few covenants each, every one sent down one path
 import { spawn, execSync } from "node:child_process";
@@ -102,7 +103,10 @@ const paths: Case[] = [];
 }
 
 const only = process.argv.slice(2);
-const todo = only.includes("paths") ? paths : only.length ? [...cases, ...paths].filter((c) => only.includes(c.name)) : cases;
+// fill and edition-race reach about 30 GB of memory each: never in a plain run, only by name, and one at a time
+const HEAVY = ["fill", "edition-race"];
+const todo = only.includes("paths") ? paths : only.length ? [...cases, ...paths].filter((c) => only.includes(c.name)) : cases.filter((c) => !HEAVY.includes(c.name));
+if (todo.filter((c) => HEAVY.includes(c.name)).length > 1) { console.error("fill and edition-race need about 30 GB each: run them one at a time"); process.exit(1); }
 for (const c of todo) {
   const problems = validate(c.scenario);
   if (problems.length) { console.error(`${c.name}: ${problems.join("; ")}`); process.exit(1); }
