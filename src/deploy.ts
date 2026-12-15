@@ -56,6 +56,7 @@ export function initPlan(s: Scenario): { key: Key; args: PlanArg[] }[] {
     ...(GEMS ? [{ key: "overcharge" as Key, args: [admin, text("EcoFutures Gem"), text("GEM")] }] : []),
     { key: "editions", args: [admin, { value: BigInt(k.editionScale), shown: `${k.editionScale.toLocaleString("en-US")} m²-years × F²` }, ...(MERGED ? [usd(k.baseFee)] : [])] },
     { key: "checks", args: [admin] }, // V12.1: the check before the mint; last, so the others keep their addresses
+    { key: "footprint", args: [admin] }, // V12.1.1: who was checked, who signed, and each Holder's second signer
   ];
 }
 
@@ -75,7 +76,7 @@ export async function deploy(s: Scenario, progress: (msg: string) => void = () =
   const server = labelAddress("server"), feeWallet = labelAddress("foundationWallet"), emergency = labelAddress("emergency");
 
   const plan = initPlan(s);
-  const words = ["twelve", "thirteen", "fourteen", "fifteen"];
+  const words = ["twelve", "thirteen", "fourteen", "fifteen", "sixteen"];
   progress(`Deploying the ${words[plan.length - 12] ?? plan.length} contracts behind their proxies${MERGED ? " (the merged build: the rulebook is EcoEditions')" : ""}${GEMS ? "" : ", no overcharge (V12.1b)"}`);
   const d = {} as Record<string, Address>;
   const known: Record<Ref["ref"], () => Address> = { admin: () => d.admin, usdt: () => usdt, feeWallet: () => feeWallet };
@@ -103,8 +104,9 @@ export async function deploy(s: Scenario, progress: (msg: string) => void = () =
     editions: d.editions,
   }]);
   // V12.1: EcoChecks is held by Admin outside the directory, so the directory stays as deployed at V12
-  if (d.checks && (abis.admin as any[]).some((x) => x.name === "setChecks")) await call("admin", "setChecks", [d.checks]);
-  for (const key of ["countries", "registry", "deeds", "core", "bank", "market", "parties", "challenge", "governance", "tree", "token", "overcharge", "editions", "checks"] as Key[]) {
+  if (d.checks && (abis.admin as any[]).some((x) => x.name === "setChecks")) await call("admin", "setChecks", [d.checks, zeroAddress]);
+  await call("admin", "setFootprint", [d.footprint]);
+  for (const key of ["countries", "registry", "deeds", "core", "bank", "market", "parties", "challenge", "governance", "tree", "token", "overcharge", "editions", "checks", "footprint"] as Key[]) {
     if (!(MERGED && key === "countries") && !(key === "overcharge" && !GEMS) && !(key === "token" && VAULT)) await call(key, "sync");
   }
   if (VAULT) await call("tree", "setTr3", [d.tr3]);
@@ -119,13 +121,15 @@ export async function deploy(s: Scenario, progress: (msg: string) => void = () =
   await call("core", "setClocks", [{ restoreWindow: d64(k.restoreDays), damageWindow: d64(k.damageDays) }]);
   await call("parties", "setClocks", [{ firstClaimWindow: d64(k.firstClaimDays), reseatWindow: d64(k.reseatDays), accessionWindow: d64(k.accessionDays) }]);
   await call("market", "setKycWindow", [d64(k.kycDays)]);
+  await call("editions", "setTurnFloor", [k.turnFloorDays]);
 
   progress("Granting the server and emergency roles, and seating the Council");
   await call("admin", "grantRole", [SERVER_ROLE, server]);
   await call("admin", "grantRole", [EMERGENCY_ROLE, emergency]);
   const gtas = [1, 2, 3].map((i) => labelAddress(`gta${i}`));
   await fund(server);
-  await call("admin", "setKycBatch", [gtas, true], server); // a GTA passes the identity check before its seat
+  // a GTA passes the identity check before its seat, under its own person's record (V12.1.1)
+  for (const g of gtas) await call("admin", "setIdentity", [g, keccak256(toBytes(`person ${g}`)), true], server);
   for (let i = 0; i < 3; i++) await call("governance", "seatGTA", [gtas[i], `ipfs://gta${i + 1}`]);
 
   progress("Defining the flows and enabling the countries");
@@ -137,7 +141,7 @@ export async function deploy(s: Scenario, progress: (msg: string) => void = () =
       {
         baseFee: BigInt(c.baseFee) * E18, powerFee: BigInt(c.powerFee) * E18,
         agreementFee: BigInt(c.agreementFee) * E18, registrationFixed: BigInt(c.registrationFixed) * E18,
-        registrationPerHa: BigInt(c.registrationPerHa) * E18,
+        registrationPerHa: BigInt(c.registrationPerHa) * E18, attestationFee: BigInt(c.attestationFee) * E18, multiple: c.multiple,
       },
     ]);
   }

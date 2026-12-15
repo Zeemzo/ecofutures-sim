@@ -1,7 +1,8 @@
 // The ecosystem's actors. Each tick, everyone whose next move is due makes it, as a real transaction on the
 // local chain. Who the actors are, how often each thing happens and which governance the programme meets all
 // come from the run's scenario (config.ts). The rules they act under are V12's: the Covenant Flow Map v25.
-import { encodeAbiParameters, encodePacked, keccak256, maxUint256, zeroAddress, getAddress, type Address } from "viem";
+import { strayCoins } from "./ledger";
+import { encodeAbiParameters, encodePacked, keccak256, toBytes, maxUint256, zeroAddress, getAddress, type Address } from "viem";
 import { read, readBulk, send, sendMany, labelAddress, fund, addr, bulk, abis, type Key, type Call } from "./chain";
 import {
   DAY, YEAR, RequestStatus, Step, CovenantStatus, BlockReason, ChallengeState, Option, OptionName, Holds, Action,
@@ -47,7 +48,6 @@ class Rng {
 
 /** The organisation ids a country's cast uses: unique across countries, and apart from the Trust Admins' own. */
 const holderOrg = (c: number, i: number) => 1_000_000 + c * 100 + i;
-const verifierOrg = (c: number, i: number, o: number) => 2_000_000 + c * 1000 + i * 10 + o;
 const LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 export type EngineState = { fields: Record<string, unknown>; rng: number };
@@ -274,7 +274,7 @@ export class Engine {
   async vote(action: number, types: string[], values: unknown[], label: string, rid = 0): Promise<boolean> {
     const payload = enc(types, values);
     const gtas = (await this.q<Address[]>("governance", "getGTAs")).map((a) => getAddress(a));
-    const named = action === Action.REMOVE_GTA ? getAddress(values[0] as Address) : null;
+    const named = action === Action.REMOVE_GTA || action === Action.REPLACE_GTA ? getAddress(values[0] as Address) : null;
     let pid = 0n;
     for (const g of gtas) {
       if (g === named) continue;
@@ -318,7 +318,12 @@ export class Engine {
 
   /** The server records a passed identity check. */
   async identify(a: Address) {
-    if (!(await read<boolean>("admin", "isKyc", [a]))) await this.act(this.server, "admin", "setKyc", [a, true], "identity check");
+    if (!(await read<boolean>("admin", "isKyc", [a]))) await this.passCheck(a, "identity check");
+  }
+
+  /** The check itself, under the wallet's own person record; sent again, it is the record of a face re-check (V12.1.1). */
+  passCheck(a: Address, label = "kyc", rid?: number) {
+    return this.act(this.server, "admin", "setIdentity", [a, keccak256(toBytes(`person ${a}`)), true], label, rid);
   }
 
   /** A country's Trust Admins, each with its organisations of verifiers. */
@@ -331,7 +336,7 @@ export class Engine {
         let first: Address | null = null;
         for (let v = 1; v <= c.verifiersPerOrg; v++) {
           // the Trust Admin admits every member of its group itself (V12.1 §2)
-          const added = await this.addVerifier(ta, verifierOrg(c.code, i, o), ta, `${c.short}-${L}${v}`);
+          const added = await this.addVerifier(ta, holderOrg(c.code, i), ta, `${c.short}-${L}${v}`);
           first = first ?? added;
         }
       }
@@ -344,12 +349,32 @@ export class Engine {
     await fund(a);
     await this.identify(a);
     // the Holder signs the Holder Agreement before the Council admits it (FM 0c)
-    await this.act(a, "admin", "acceptAgreement", [Agreement.HOLDER, h("holder agreement v1")], "holder agreement");
+    const form1 = h("holder agreement", a);
+    // every other Holder's articles need two signatures: a second officer accepts, and both sign the same copy (V12.1.1)
+    if (++this.holdersAdmitted % 2 === 0) await this.appoint(a, name);
+    await this.act(a, "admin", "acceptAgreement", [Agreement.HOLDER, form1], "holder agreement");
+    const second = this.signatories.get(a);
+    if (second) await this.act(second, "admin", "acceptAgreement", [Agreement.HOLDER, form1], "holder agreement, second signer");
     if (await this.vote(Action.ADMIT_HOLDER, ["address", "uint16", "uint256", "string"], [a, c.code, BigInt(org), "ipfs://holder-agreement"], `admit ${name}`)) {
       if (!this.countryHolders.has(c.code)) this.countryHolders.set(c.code, []);
       this.countryHolders.get(c.code)!.push(a);
     }
     return a;
+  }
+
+  holdersAdmitted = 0;
+  /** Each two-signature Holder's second signer. */
+  signatories = new Map<Address, Address>();
+
+  /** A Holder (or an applicant) names its second signer, identity-checked, who accepts from its own wallet. */
+  async appoint(holder: Address, name: string): Promise<Address | null> {
+    const s = register(labelAddress(`signatory.${name}.${this.now}`), `${name}'s second signer`, "Trust Admin's signatory");
+    await fund(s);
+    await this.passCheck(s, "identity check");
+    if (!(await this.act(holder, "footprint", "nominateSignatory", [s], "nominate signatory"))) return null;
+    if (!(await this.act(s, "footprint", "acceptSignatory", [holder], "accept signatory"))) return null;
+    this.signatories.set(holder, s);
+    return s;
   }
 
   async addVerifier(holder: Address, org: number, inviter: Address, name: string): Promise<Address | null> {
@@ -369,7 +394,7 @@ export class Engine {
     const i = this.patrons.length;
     const p = register(labelAddress(`patron.${i}`), `Patron ${i + 1}`, "patron");
     await this.fundPatron(p);
-    if (checked) await this.act(this.server, "admin", "setKyc", [p, true], "kyc");
+    if (checked) await this.passCheck(p);
     this.patrons.push(p);
     return p;
   }
@@ -530,8 +555,8 @@ export class Engine {
     }
     // the six upfront fees: fees 3-5 only where the country's flow has their step (TR3 Model B item 16)
     const quoted = await read<bigint[]>("countries", "quote", [country, BigInt(land)]);
-    // and the check deposit, fee 1 again, held by EcoChecks (V12.1 §3.9)
-    const fees = quoted.reduce((x, y) => x + y, 0n) + (CHECKS ? quoted[0] : 0n);
+    // the seventh: the check fee, or the review fee for smaller land (D38). The eighth value is the minimum's multiple
+    const fees = quoted.slice(0, 7).reduce((x, y) => x + BigInt(y), 0n);
     const g = await this.newGuardian(2n * fees + 1000n * 10n ** 18n);
     const ref = this.rand(3) === 0 ? this.patrons[this.rand(this.patrons.length)] : zeroAddress;
     const rid = N(await read("registry", "nextRequestId"));
@@ -542,6 +567,13 @@ export class Engine {
     this.requests.push(rid);
     this.countryOf[rid] = country;
     this.fate.set(rid, forced !== undefined ? F.NORMAL : this.drawFate(country));
+    if (this.rand(100) < (this.b.relatedPct ?? 0)) {
+      // one of the country's groups has an interest in the land: its verifiers neither claim nor check it
+      const hs = this.countryHolders.get(country) ?? [];
+      const org = hs.length > 3 ? await this.q<bigint>("admin", "groupOf", [hs[this.rand(hs.length)]]) : 0n;
+      if (org !== 0n && (await this.act(this.server, "checks", "setRelatedOrgs", [BigInt(rid), [org]], "related group", rid)))
+        this.note("check", rid, `Group ${org} has an interest in the land of #${rid}: none of its verifiers may claim or check it.`);
+    }
     this.nextAt.set(rid, this.now + DAY + this.rand(10) * DAY);
     this.kinds.request = (this.kinds.request ?? 0) + 1;
     return rid;
@@ -606,9 +638,9 @@ export class Engine {
       if (first !== zeroAddress && t <= N(r.firstClaimUntil)) {
         // the challenger takes its first claim, with an hour's margin -- unless its own Trust Admin is frozen, which
         // bars the claim; nobody else may claim until it ends
-        if (t + 3600 <= N(r.firstClaimUntil) && this.rand(10) < 7 && (await this.holderCan(await this.q<Address>("admin", "holderOf", [first])))) v = first;
+        if (t + 3600 <= N(r.firstClaimUntil) && this.rand(10) < 7 && !(await read<boolean>("checks", "isRelated", [BigInt(rid), first])) && (await this.holderCan(await this.q<Address>("admin", "holderOf", [first])))) v = first;
         else { this.nextAt.set(rid, N(r.firstClaimUntil) + 1); return; }
-      } else if (this.fate.get(rid) !== F.UNCLAIMED) v = await this.pickVerifier(N(r.country), r.barred, zeroAddress, r.guardian);
+      } else if (this.fate.get(rid) !== F.UNCLAIMED) v = await this.pickVerifier(N(r.country), r.barred, zeroAddress, r.guardian, rid);
       if (v === zeroAddress) {
         // no claim, no loss of place (R, 13 Oct, section 4): from day 30 a Holder of the country assigns one of its own
         // verifiers; about half wait until day 60, when the Council assigns by REASSIGN_VERIFIER
@@ -616,7 +648,7 @@ export class Engine {
         const council = this.assignBy.get(rid) === "council";
         const openAt = Math.max(N(r.requestedAt) + (council ? 2 : 1) * this.acceptance, N(r.firstClaimUntil)) + 3600;
         if (t < openAt) { this.nextAt.set(rid, openAt); return; }
-        const pick = await this.pickVerifier(N(r.country), r.barred, zeroAddress, r.guardian);
+        const pick = await this.pickVerifier(N(r.country), r.barred, zeroAddress, r.guardian, rid);
         let by = "";
         if (pick !== zeroAddress && council) {
           if (await this.vote(Action.REASSIGN_VERIFIER, ["uint256", "address"], [BigInt(rid), pick], "council assign", rid)) by = "the Council";
@@ -644,7 +676,7 @@ export class Engine {
       if (t > claimedAt + this.acceptance) {
         // the claim lapsed: another verifier takes it over
         this.fate.set(rid, F.NORMAL);
-        const v = await this.pickVerifier(N(r.country), r.barred, r.verifier, r.guardian);
+        const v = await this.pickVerifier(N(r.country), r.barred, r.verifier, r.guardian, rid);
         if (v !== zeroAddress && (await this.act(v, "registry", "claim", [BigInt(rid)], "reclaim", rid))) {
           this.note("claim-lapsed", rid, `${nameOf(r.verifier)} let the claim on request #${rid} lapse; ${nameOf(v)} takes it over.`);
           this.submitAt.set(rid, t + Math.min(5 * DAY + this.rand(15) * DAY, Math.max(DAY, this.acceptance - DAY)));
@@ -664,6 +696,13 @@ export class Engine {
         this.nextAt.set(rid, t + this.watchdog + DAY);
         return;
       }
+      if (this.rand(1000) < (this.b.refusedVisitPct ?? 0) * 10) {
+        // the landowner refuses the first visit: the request ends as its own cancel (D38, item 7)
+        if (await this.act(r.verifier, "checks", "reportRefusedVisit", [BigInt(rid), `ipfs://refused/${rid}`], "refused visit", rid))
+          this.note("refused", rid, `The landowner of #${rid} refuses ${nameOf(r.verifier)} its first visit: the request ends, every unpaid fee refunded.`);
+        this.nextAt.set(rid, t + DAY);
+        return;
+      }
       const score = 40 + this.rand(56);
       if (await this.fileVerification(rid, r.verifier, score, "submit", "title", "folios")) await this.noteTurn(rid);
       this.nextAt.set(rid, t + DAY);
@@ -672,7 +711,8 @@ export class Engine {
     if (status === RequestStatus.VERIFIED && r.rejected) {
       // the watchdog let the rejection stand: anyone ends it -- the verifier's fee paid, the rest refunded
       const verifiedAt = N(r.verifiedAt);
-      if (t <= verifiedAt + this.watchdog || BigInt(r.challengeId) !== 0n) { this.nextAt.set(rid, Math.max(t + DAY, verifiedAt + this.watchdog + 1)); return; }
+      const closes = Math.max(verifiedAt + this.watchdog, N(r.heldUntil ?? 0n)); // 2 days more after a challenge (14 Dec)
+      if (t <= closes || BigInt(r.challengeId) !== 0n) { this.nextAt.set(rid, Math.max(t + DAY, closes + 1)); return; }
       if (await this.act(this.server, "registry", "cancelRequest", [BigInt(rid)], "end-rejected", rid)) {
         this.note("reject", rid, `The rejection of request #${rid} stands: its verifier is paid its fee, the landowner refunded the rest, and its place in the queue is released.`);
       }
@@ -911,7 +951,7 @@ export class Engine {
       if (st.kycPending) {
         const pass = this.kycOutcome.get(tid) ?? true;
         if (pass) {
-          await this.act(this.server, "admin", "setKyc", [st.buyer, true], "kyc", rid);
+          await this.passCheck(st.buyer, "kyc", rid);
           if (await this.act(this.keeper, "market", "confirmSale", [tid], "confirmSale", rid)) {
             this.note("kyc", rid, `${nameOf(st.buyer)} passes the identity check after winning #${rid}; the sale completes.`);
             this.patrons.push(getAddress(st.buyer));
@@ -957,6 +997,15 @@ export class Engine {
     const c = await read("core", "getCovenant", [tid]);
     if (N(c.status) !== CovenantStatus.MINTED) { this.nextAt.set(rid, t + 7 * DAY); return; }
     const start = await this.startPrice(N(c.country), c.landUnits, N(c.termYears));
+    if (this.rand(100) < (this.b.strayPct ?? 0)) {
+      // coins nobody asked for, from one unit to more than the price: they go with the next bid, and are paid out with it
+      const amount = [1n, 1000n, start / 3n, start * 2n][this.rand(4)];
+      const purse = await read<Address>("vault", "purseOf", [BigInt(rid)]);
+      if (await this.act(this.keeper, "usdt", "mint", [purse, amount], "stray coins", rid)) {
+        strayCoins.total += amount;
+        this.note("stray", rid, `Someone sends ${amount} units straight to the purse of #${rid}.`);
+      }
+    }
     if (await this.act(c.guardian, "market", "listForAuction", [tid, start, 0n, BigInt(length)], "list", rid)) {
       this.listings.set(rid, listed + 1);
       // the auction opens at once: a patron bids in the same visit, so a long step cannot skip the bidding
@@ -1122,14 +1171,16 @@ export class Engine {
       // the term closes only after its last re-verification, unless the land's own failure blocks it then (C9)
       const allVerified = N(c.verifiedThrough) >= N(st.acct.totalReleases);
       const blocked = N(c.status) === CovenantStatus.BLOCKED;
-      if (allVerified || (blocked && t > termEnd + this.grace)) {
+      // one whole release interval after the End Date for the hold to lift (Model 4 §4.10), not the verifier's grace
+      const closesFrom = termEnd + N(st.acct.interval);
+      if (allVerified || (blocked && t > closesFrom)) {
         if (await this.act(this.keeper, "core", "closeTerm", [tid], "closeTerm", rid)) {
           this.note("term-ended", rid, `#${rid} reaches its End Date: the last instalment and the last TR3 release.`);
         }
         this.nextAt.set(rid, t + DAY);
         return;
       }
-      if (blocked) next = Math.min(next, termEnd + this.grace + DAY);
+      if (blocked) { this.nextAt.set(rid, closesFrom + 60); return; }
     }
     this.nextAt.set(rid, Math.max(next, t + 3600));
   }
@@ -1376,9 +1427,11 @@ export class Engine {
   async reseat(rid: number, tid: bigint, c: any, holder: Address, holderCan: boolean, st: any) {
     const t = this.now;
     const seat = st.seat;
+    const lost = this.lostSeat.get(tid) ?? this.lostSeat.set(tid, new Set()).get(tid)!;
+    if (seat.vacant && getAddress(seat.firstClaimant) !== zeroAddress) lost.add(getAddress(seat.removed));
     if (seat.vacant && getAddress(seat.firstClaimant) !== zeroAddress && t <= N(seat.firstClaimUntil)) {
       // the claim is taken with an hour's margin; inside its last hour nobody else may nominate either, so wait it out
-      if (t + 3600 <= N(seat.firstClaimUntil) && this.rand(10) < 7 && await this.act(seat.firstClaimant, "parties", "claimSeat", [tid], "claimSeat", rid)) {
+      if (t + 3600 <= N(seat.firstClaimUntil) && !lost.has(getAddress(seat.firstClaimant)) && this.rand(10) < 7 && await this.act(seat.firstClaimant, "parties", "claimSeat", [tid], "claimSeat", rid)) {
         this.note("reseat", rid, `${nameOf(seat.firstClaimant)}, whose challenge vacated the seat, takes #${rid} on its first claim.`);
         await this.replacementPower(rid, tid, holder, holderCan);
         return;
@@ -1387,7 +1440,7 @@ export class Engine {
       return;
     }
     const removed = seat.vacant ? seat.removed : c.verifier;
-    const next = await this.pickSuccessor(removed, N(c.country), seat.removed);
+    const next = await this.pickSuccessor(removed, N(c.country), lost);
     if (next === zeroAddress) return;
     const from = N(seat.firstClaimUntil) !== 0 ? N(seat.firstClaimUntil) : N(seat.vacantSince);
     // the Trust Admin's reseat window, with an hour's margin: the nomination lands in a block a few seconds on
@@ -1415,7 +1468,7 @@ export class Engine {
     const ctx = await read("registry", "stepContext", [BigInt(rid)]);
     if (!ctx.flowHasPower || !holderCan) return;
     const c = await read("core", "getCovenant", [tid]);
-    await this.act(holder, "deeds", "recordReplacementPower", [tid, h("power", tid, this.now), h("reg", tid, this.now), `RG/R/${tid}/${this.now}`, BigInt(N(c.termEnd) + YEAR)], "replacementPower", rid);
+    await this.act(holder, "deeds", "recordReplacementPower", [tid, h("power", tid, this.now), h("reg", tid, this.now), `RG/R/${tid}/${this.now}`, BigInt(Math.max(N(c.termEnd), this.now) + YEAR)], "replacementPower", rid);
   }
 
   async yearly(rid: number, tid: bigint, c: any, st: any) {
@@ -1444,8 +1497,9 @@ export class Engine {
     if (this.rand(1000) < this.b.landSalePermille && this.now + YEAR < termEnd && !this.landSaleAt.has(tid) && N(st.acct.holds) === 0
       && !(await read<boolean>("challenge", "hasUndecidedChallenge", [tid])) && !(await read<boolean>("parties", "seatVacant", [tid]))) {
       const g2 = await this.newGuardian();
-      if (await this.act(c.guardian, "parties", "proposeLandSale", [tid, g2, h("transfer deed", tid, this.now)], "proposeLandSale", rid)
-        && await this.act(c.verifier, "parties", "approveLandSale", [tid], "approveLandSale", rid)) {
+      const deed = h("transfer deed", tid, this.now);
+      if (await this.act(c.guardian, "parties", "proposeLandSale", [tid, g2, deed], "proposeLandSale", rid)
+        && await this.act(c.verifier, "parties", "approveLandSale", [tid, g2, deed], "approveLandSale", rid)) {
         const accede = this.chance(this.b.accedePct);
         this.landSaleAt.set(tid, accede ? this.now + (10 + this.rand(60)) * DAY : this.now + this.sc.contracts.accessionDays * DAY + DAY);
         this.note("land-sale", rid, `The land under #${rid} is sold to ${nameOf(g2)}: payments wait until it accedes to the Grantor Agreement.`);
@@ -1524,11 +1578,16 @@ export class Engine {
    *  the landowner itself. */
   async raise(option: number, subject: bigint, rid: number, verifier: Address, guardian: Address, country: number, forced?: number): Promise<string> {
     let ch: Address;
+    if (option === Option.T3B) {
+      // against whoever made the verification, once (14 Dec)
+      verifier = getAddress(await read<Address>("challenge", "verifiedBy", [subject]));
+      if (verifier === zeroAddress) return "That verification was already found wrong.";
+    }
     if (option === Option.T3E) ch = getAddress(guardian);
     else {
       const exclude = option >= Option.T3A ? (await read("challenge", "getWindow", [subject])).attestor : zeroAddress;
       // SubjectKind: a request (W1A, W1B) or a covenant; an organisation in its cooldown on the subject does not raise
-      ch = await this.pickIndependent(country, verifier, guardian, exclude, { kind: option <= Option.W1B ? 1 : 2, subject });
+      ch = await this.pickIndependent(country, verifier, guardian, exclude, { kind: option <= Option.W1B ? 1 : 2, subject, rid });
       if (ch === zeroAddress) return "No independent verifier is available to raise it.";
     }
     const cid = await read<bigint>("challenge", "nextChallengeId");
@@ -1633,8 +1692,8 @@ export class Engine {
       const n = tas(first).length + 1;
       this.note("gov", 0, `${first.name} gains another Trust Admin: the Council admits ${first.short}-TA${n}, which opens an organisation of two verifiers.`);
       this.added = await this.admitHolder(`${first.short.toLowerCase()}${n}`, first, holderOrg(first.code, n), `${first.short}-TA${n}`);
-      const v1 = await this.addVerifier(this.added, verifierOrg(first.code, n, 1), this.added, `${first.short}-N1`);
-      if (v1) await this.addVerifier(this.added, verifierOrg(first.code, n, 1), this.added, `${first.short}-N2`);
+      const v1 = await this.addVerifier(this.added, holderOrg(first.code, n), this.added, `${first.short}-N1`);
+      if (v1) await this.addVerifier(this.added, holderOrg(first.code, n), this.added, `${first.short}-N2`);
     } else if (y === 2) {
       this.note("gov", 0, "The Council records the Foundation's amended Articles on chain.");
       await this.vote(Action.RECORD_DOCUMENT, ["bytes32", "bytes32", "string"], [h("ARTICLES"), h("articles", t), "ipfs://articles"], "record the Articles");
@@ -1647,10 +1706,12 @@ export class Engine {
       const fees = {
         baseFee: BigInt(c.baseFee) * E, powerFee: BigInt(c.powerFee) * E, agreementFee: BigInt(c.agreementFee) * E,
         registrationFixed: BigInt(c.registrationFixed) * E, registrationPerHa: BigInt(perHa) * E,
+        attestationFee: BigInt(c.attestationFee) * E, multiple: c.multiple,
       };
       const payload = encodeAbiParameters([{ type: "uint16" }, { type: "tuple", components: [
         { name: "baseFee", type: "uint96" }, { name: "powerFee", type: "uint96" }, { name: "agreementFee", type: "uint96" },
-        { name: "registrationFixed", type: "uint96" }, { name: "registrationPerHa", type: "uint96" }] }], [c.code, fees]);
+        { name: "registrationFixed", type: "uint96" }, { name: "registrationPerHa", type: "uint96" },
+        { name: "attestationFee", type: "uint96" }, { name: "multiple", type: "uint16" }] }], [c.code, fees]);
       if (await this.countryVote(Matter.SET_FEES, c.code, payload, `set ${c.name}'s fees`)) c.registrationPerHa = perHa;
     } else if (y === 4) {
       const target = tas(second)[1] ?? tas(second)[0];
@@ -1660,6 +1721,21 @@ export class Engine {
         this.emergencyHolder = target;
         this.emergencyEndAt = t + 31 * DAY;
       }
+    } else if (y === 5) {
+      // a second signer's key is stolen: removed at once, a new one named, accepted and set by the Council; then both sign
+      // the yearly statement (V12.1.1 §3.4)
+      const holder = [...this.signatories.keys()][0];
+      if (!holder || !(await this.holderCan(holder))) return;
+      this.note("gov", 0, `${nameOf(holder)}'s second signer loses its key and is removed. Until the Council sets another, the Holder signs nothing.`);
+      await this.act(this.signatories.get(holder)!, "footprint", "removeSignatory", [holder], "remove signatory");
+      const next = await this.appoint(holder, nameOf(holder));
+      if (!next || !(await this.vote(Action.SET_SIGNATORY, ["address", "address", "bool"], [holder, next, true], "set signatory"))) return;
+      const statement = h("yearly statement", holder, t);
+      for (const who of [holder, next]) {
+        await this.passCheck(who, "face re-check");
+        await this.act(who, "admin", "acceptAgreement", [Agreement.HOLDER, statement], "yearly statement");
+      }
+      if (!(await read<boolean>("footprint", "holderSigned", [holder, statement]))) throw new Error("the yearly statement is not signed");
     } else if (y === 6) {
       // the failing Trust Admin is one of the country's own, never the one just admitted to succeed it
       const own = tas(first).filter((x) => x !== this.added);
@@ -1710,8 +1786,15 @@ export class Engine {
       const gta4 = register(labelAddress("gta4"), "GTA 4", "GTA");
       await fund(gta4);
       await this.identify(gta4);
+      await this.act(gta4, "admin", "acceptAgreement", [Agreement.GTA, h("council undertaking", gta4)], "council undertaking");
       await this.vote(Action.ADD_GTA, ["address", "string"], [gta4, "ipfs://gta4"], "add GTA 4");
       await this.vote(Action.REMOVE_GTA, ["address"], [this.gtas[0]], "remove GTA 1");
+      // and one seat passes in a single act (G14)
+      const gta5 = register(labelAddress("gta5"), "GTA 5", "GTA");
+      await fund(gta5);
+      await this.identify(gta5);
+      await this.act(gta5, "admin", "acceptAgreement", [Agreement.GTA, h("council undertaking", gta5)], "council undertaking");
+      await this.vote(Action.REPLACE_GTA, ["address", "address", "string"], [this.gtas[1], gta5, "ipfs://gta5"], "replace GTA 2");
     }
   }
 
@@ -1771,7 +1854,7 @@ export class Engine {
   /** Each filing's hidden score, as the verifier's device and the sealed back end keep it. */
   hidden = new Map<number, { score: number; atAverage: number; salt: `0x${string}` }>();
   /** When the Checker will file, step aside, or be lapsed. */
-  checkPlan = new Map<number, { at: number; kind: "file" | "aside" | "lapse" }>();
+  checkPlan = new Map<number, { at: number; kind: "file" | "aside" | "lapse" | "noAccess" }>();
   depositReturned = new Set<number>();
 
   /** The verifier files with its score hidden: keccak256(score, scoreAtAverage, salt). */
@@ -1786,7 +1869,7 @@ export class Engine {
     const hash = keccak256(encodePacked(["uint8", "uint8", "bytes32"], [score, atAverage, salt]));
     const ok = await this.act(v, "checks", "submitVerification",
       [BigInt(rid), hash, 2 + this.rand(5), 1 + this.rand(3), h(title, rid), h(folios, rid), `ipfs://points/${rid}`], label, rid);
-    if (ok) { this.hidden.set(rid, { score, atAverage, salt }); this.checkPlan.delete(rid); }
+    if (ok) { this.hidden.set(rid, { score, atAverage, salt }); this.checkPlan.delete(rid); this.missed.delete(rid); }
     return ok;
   }
 
@@ -1814,18 +1897,17 @@ export class Engine {
       // FILED: from 24 hours after the filing the back end draws; a land always checked and not yet checked is drawn
       const from = N(c.filedAt) + this.pd(1);
       if (t < from) { this.nextAt.set(rid, from + 60); return; }
-      const must = !c.checkedBefore && (await read<boolean>("checks", "mustCheck", [BigInt(rid)]));
-      const H = N(await read("checks", "hectareYearsPerCheck"));
-      const hy = (N(r.landUnits) * N(r.termYears)) / 10_000;
-      const drawn = must || (!c.checkedBefore && this.rand(1_000_000) < Math.min(1, hy / H) * 1_000_000);
+      // every land is drawn once (D38): checked on the land, or reviewed at a desk when it is smaller
+      const drawn = !c.checkedBefore;
       const org = drawn ? await this.drawGroup(rid, country, r.verifier) : 0n;
       if (drawn && org === 0n) { this.nextAt.set(rid, t + this.pd(1)); return; }
       if (await this.act(this.server, "checks", "recordDraw", [BigInt(rid), org], drawn ? "draw" : "not drawn", rid)) {
         this.note("check", rid, drawn
           ? `#${rid}'s score is hidden: the draw offers its check to group ${org}.`
-          : `#${rid} is not drawn for a check (${hy.toFixed(1)} of ${H} hectare-years): its score will be revealed.`);
+          : `#${rid} was examined before, so it is not drawn again: its score will be revealed.`);
       }
       this.nextAt.set(rid, t + (drawn ? Math.min(3600 + this.rand(20) * 3600, this.pd(1) / 2) : 3600));
+      if (!drawn && N((await read("checks", "getCheck", [BigInt(rid)])).phase) === 2) await this.runCheck(rid, r, t);
       return;
     }
     if (phase === 3 && getAddress(c.checker) === zeroAddress) {
@@ -1841,12 +1923,16 @@ export class Engine {
           const v = vs[this.rand(vs.length)];
           if (await this.act(v, "checks", "confirmCheck", [BigInt(rid)], "confirm check", rid)) {
             const k = this.rand(100);
-            const kind = k < 4 ? "aside" : k < 7 ? "lapse" : "file";
-            // within its 21 days (filing or stepping aside), or past them for a lapse
-            const at = kind === "lapse" ? t + this.pd(21) + 3600 : t + this.pd(1) + this.rand(Math.max(1, this.pd(kind === "aside" ? 10 : 18)));
+            const desk = N(await read("editions", "examOf", [BigInt(rid)])) === 2;
+            const no = this.b.noAccessPct ?? 0;
+            const kind = k < 4 ? "aside" : k < 7 ? "lapse" : !desk && k < 7 + no ? "noAccess" : "file";
+            // within its days (21 for a check, 7 for a review), or past them for a lapse
+            const days = desk ? 7 : 21;
+            const at = kind === "lapse" ? t + this.pd(days) + 3600 : t + this.pd(1) + this.rand(Math.max(1, this.pd(kind === "aside" ? days / 2 - 1 : days - 3)));
             this.checkPlan.set(rid, { at, kind });
-            this.note("check", rid, `${nameOf(v)} takes the check of #${rid}${open && !offerOpen ? ", the offer now open to every other group" : ""}.`);
+            this.note("check", rid, `${nameOf(v)} takes the ${desk ? "review" : "check"} of #${rid}${open && !offerOpen ? ", the offer now open to every other group" : ""}.`);
             this.nextAt.set(rid, at);
+            if (desk) await this.runCheck(rid, r, t); // a review's reveal falls due at once
             return;
           }
         }
@@ -1863,7 +1949,9 @@ export class Engine {
     }
     if (phase === 3) {
       const checker = getAddress(c.checker);
-      const deadline = N(c.confirmedAt) + this.pd(21);
+      if (c.review && !c.revealed && (await this.revealOrLapse(rid, c, hid, t))) return;
+      const days = c.review ? 7 : 21;
+      const deadline = N(c.confirmedAt) + this.pd(days);
       let plan = this.checkPlan.get(rid) ?? { at: t, kind: "file" as const };
       if (t < plan.at) { this.nextAt.set(rid, plan.at); return; }
       this.checkPlan.delete(rid);
@@ -1878,8 +1966,16 @@ export class Engine {
         }
       } else if (plan.kind === "lapse") {
         if (await this.act(this.server, "checks", "lapseCheck", [BigInt(rid)], "lapse check", rid)) {
-          this.note("check", rid, `${nameOf(checker)} let its 21 days on #${rid}'s check pass: flagged and not paid; the land is drawn again.`);
+          this.note("check", rid, `${nameOf(checker)} let its ${days} days on #${rid} pass: flagged and not paid; the land is drawn again.`);
         }
+      } else if (plan.kind === "noAccess") {
+        // a challenge open on the request is decided first
+        if (BigInt((await read("registry", "getRequest", [BigInt(rid)])).challengeId) !== 0n) { this.checkPlan.set(rid, { at: t + DAY, kind: "noAccess" }); this.nextAt.set(rid, t + DAY); return; }
+        if (await this.act(checker, "checks", "reportNoAccess", [BigInt(rid), `ipfs://no-access/${rid}`], "no access", rid))
+          this.note("refused", rid, `The landowner of #${rid} refuses the Checker access: the request ends as a refusal, the Checker and the verifier paid.`);
+      } else if (c.review) {
+        if (await this.act(checker, "checks", "fileReview", [BigInt(rid), `ipfs://review/${rid}`], "file review", rid))
+          this.note("check", rid, `${nameOf(checker)} files its review of #${rid}, a pass, and is paid the review fee.`);
       } else {
         // one check in ten lands more than T from the verifier's scoreAtAverage
         const far = this.rand(10) === 0;
@@ -1887,6 +1983,9 @@ export class Engine {
           : hid.atAverage + this.rand(13) - 6));
         if (await this.act(checker, "checks", "checkVerification", [BigInt(rid), b, `ipfs://check/${rid}`], "file check", rid)) {
           this.note("check", rid, `${nameOf(checker)} files its check of #${rid} (scoreAtAverage ${b}) and is paid the deposit.`);
+          this.nextAt.set(rid, t + 3600);
+          await this.runCheck(rid, r, t);
+          return;
         }
       }
       this.nextAt.set(rid, t + 3600);
@@ -1894,11 +1993,7 @@ export class Engine {
     }
     if (phase === 2 || phase === 4) {
       // NOT_DRAWN or CHECKED: the sealed back end reveals the score
-      if (await this.act(this.server, "checks", "revealVerification",
-        [BigInt(rid), hid.score, hid.atAverage, hid.salt, this.metadataOf(rid)], "reveal", rid)) {
-        this.note("check", rid, `#${rid}'s score is revealed: ${hid.score} (scoreAtAverage ${hid.atAverage}${phase === 4 ? `, the check's ${N(c.checkScore)}` : ""}).`);
-      }
-      this.nextAt.set(rid, t + 3600);
+      await this.revealOrLapse(rid, c, hid, t);
       return;
     }
     if (phase === 5 && c.raiseDue) {
@@ -1921,6 +2016,30 @@ export class Engine {
     this.nextAt.set(rid, t + DAY);
   }
 
+  /** The reveal that has fallen due: the sealed back end sends it at once -- or, now and then, it is missed, and after its
+   *  two days anyone voids the verification (B9). Sets the land's next visit; false only when there is nothing to do. */
+  private missed = new Map<number, boolean>();
+  async revealOrLapse(rid: number, c: any, hid: { score: number; atAverage: number; salt: `0x${string}` }, t: number): Promise<boolean> {
+    if (!this.missed.has(rid)) this.missed.set(rid, this.rand(100) < (this.b.lateRevealPct ?? 0));
+    if (this.missed.get(rid) || t > N(c.dueAt) + this.pd(2)) {
+      const from = N(c.dueAt) + this.pd(2) + 60;
+      if (t < from) { this.nextAt.set(rid, from); return true; }
+      this.missed.set(rid, false);
+      // a challenge open on the request has to end first
+      if (BigInt((await read("registry", "getRequest", [BigInt(rid)])).challengeId) !== 0n) { this.missed.set(rid, true); this.nextAt.set(rid, t + DAY); return true; }
+      if (await this.act(this.server, "checks", "lapseReveal", [BigInt(rid)], "lapse reveal", rid))
+        this.note("check", rid, `#${rid}'s score was not revealed in its two days: the verification falls, its verifier is flagged, and the request reopens.`);
+      this.nextAt.set(rid, t + 3600);
+      return true;
+    }
+    if (await this.act(this.server, "checks", "revealVerification",
+      [BigInt(rid), hid.score, hid.atAverage, hid.salt, this.metadataOf(rid)], "reveal", rid))
+      this.note("check", rid, `#${rid}'s score is revealed: ${hid.score} (scoreAtAverage ${hid.atAverage}${N(c.phase) === 4 ? `, the check's ${N(c.checkScore)}` : ""}).`);
+    // a review's own plan (file, step aside, lapse) still has its time
+    this.nextAt.set(rid, Math.max(t + 3600, c.review ? this.checkPlan.get(rid)?.at ?? 0 : 0));
+    return true;
+  }
+
   /** Verifiers who may confirm the check: eligible as for a claim, independent of the land's verifier, and of `group`
    *  when one is named. */
   async eligibleCheckers(rid: number, country: number, r: any, group: bigint): Promise<Address[]> {
@@ -1929,6 +2048,9 @@ export class Engine {
       if (group !== 0n && (await this.q<bigint>("admin", "orgOf", [v])) !== group) return false;
       if (!(await this.q<boolean>("admin", "takesWork", [v])) || !(await this.q<boolean>("admin", "independentOf", [v, r.verifier]))) return false;
       if (await read<boolean>("checks", "isRelated", [BigInt(rid), v])) return false;
+      if (getAddress(r.barred) !== zeroAddress && (await this.wasRemoved(rid, v))) return false;
+      const gaveUp = N(await read<bigint>("checks", "gaveUpAt", [BigInt(rid), await this.q<`0x${string}`>("admin", "personOf", [v])]));
+      if (gaveUp !== 0 && this.now <= gaveUp + this.pd(30) + 3600) return false; // it gave this land's check up (14 Dec)
       return this.holderCan(await this.q<Address>("admin", "holderOf", [v]));
     }));
     return vs.filter((_, i) => ok[i]);
@@ -1943,12 +2065,19 @@ export class Engine {
     }
   }
 
-  async pickVerifier(country: number, barred: Address, lapsed: Address, guardian: Address): Promise<Address> {
+  /** Whether a panel ever removed `v`'s person from the request: never its verifier or its Checker again (14 Dec). */
+  private async wasRemoved(rid: number, v: Address): Promise<boolean> {
+    return read<boolean>("checks", "removedFrom", [BigInt(rid), await this.q<`0x${string}`>("admin", "personOf", [v])]);
+  }
+
+  async pickVerifier(country: number, barred: Address, lapsed: Address, guardian: Address, rid = 0): Promise<Address> {
     const vs = this.countryVerifiers.get(country) ?? [];
     const off = this.rand(vs.length);
     const order = vs.map((_, i) => vs[(off + i) % vs.length])
       .filter((v) => v !== getAddress(barred) && v !== getAddress(lapsed) && v !== getAddress(guardian));
     const ok = await Promise.all(order.map(async (v) => (await this.q<boolean>("admin", "takesWork", [v]))
+      && !(rid && (await read<boolean>("checks", "isRelated", [BigInt(rid), v])))
+      && !(rid && getAddress(barred) !== zeroAddress && (await this.wasRemoved(rid, v)))
       && this.holderCan(await this.q<Address>("admin", "holderOf", [v]))));
     return order.find((_, i) => ok[i]) ?? zeroAddress;
   }
@@ -1956,7 +2085,7 @@ export class Engine {
   /** A verifier of the country who takes work and is independent of `defendant`: another organisation, never in its
    *  organisation before (FM p2). For a challenge (`cool`), one whose organisation is not in its cooldown on the subject:
    *  a review window after its last challenge there was withdrawn or lapsed (EcoChallenge.raise, Cooldown). */
-  async pickIndependent(country: number, defendant: Address, guardian: Address, exclude: Address, cool?: { kind: number; subject: bigint }): Promise<Address> {
+  async pickIndependent(country: number, defendant: Address, guardian: Address, exclude: Address, cool?: { kind: number; subject: bigint; rid: number }): Promise<Address> {
     const vs = this.countryVerifiers.get(country) ?? [];
     const off = this.rand(vs.length);
     const order = vs.map((_, i) => vs[(off + i) % vs.length])
@@ -1969,7 +2098,10 @@ export class Engine {
       const org = await this.q<bigint>("admin", "orgOf", [v]);
       const key = keccak256(encodeAbiParameters([{ type: "uint256" }, { type: "uint8" }, { type: "uint256" }], [org, cool.kind, cool.subject]));
       const at = N(await read<bigint>("challenge", "withdrawnAt", [key]));
-      return at !== 0 && this.now < at + window;
+      if (at !== 0 && this.now < at + window) return true;
+      // a group challenges a verification once; and outside the land as it stands now (14 Dec)
+      if (cool.kind === 1 && (await read<boolean>("challenge", "hasChallenged", [cool.subject, org]))) return true;
+      return !(await read<boolean>("countries", "mayChallenge", [v, BigInt(cool.rid)]));
     })) : order.map(() => false);
     return order.find((_, i) => facts[i][0] && facts[i][1] && !cooled[i]) ?? zeroAddress;
   }
@@ -2000,12 +2132,14 @@ export class Engine {
 
   /** Any verifier of the country who takes work and is not of an organisation the removed one left; if none, its
    *  Trust Admin admits one in a new organisation. */
-  async pickSuccessor(removed: Address, country: number, lost: Address = zeroAddress): Promise<Address> {
+  /** Every verifier that lost a covenant's seat to an upheld 3B: never reseated on it (14 Dec). */
+  private lostSeat = new Map<bigint, Set<Address>>();
+  async pickSuccessor(removed: Address, country: number, lost: Set<Address> = new Set()): Promise<Address> {
     const vs = this.countryVerifiers.get(country) ?? [];
     const orgRemoved = await this.q<bigint>("admin", "orgOf", [removed]);
     for (const v of vs) {
       // a verifier that lost the seat is never reseated on it
-      if (v === getAddress(removed) || v === getAddress(lost) || !(await this.q<boolean>("admin", "takesWork", [v]))) continue;
+      if (v === getAddress(removed) || lost.has(v) || !(await this.q<boolean>("admin", "takesWork", [v]))) continue;
       const ov = await this.q<bigint>("admin", "orgOf", [v]);
       if (ov === orgRemoved || (await this.q<boolean>("admin", "independentOf", [v, removed]))) {
         if (await this.holderCan(await this.q<Address>("admin", "holderOf", [v]))) return v;
@@ -2072,7 +2206,7 @@ export class Engine {
   async userChallenge(rid: number, outcome: number): Promise<string> {
     const r = await read("registry", "getRequest", [BigInt(rid)]);
     if (N(r.status) === RequestStatus.VERIFIED) {
-      if (r.challenged || this.now > N(r.verifiedAt) + this.watchdog) return "The watchdog window has closed, or the verification was already challenged.";
+      if (r.challenged || this.now > Math.max(N(r.verifiedAt) + this.watchdog, N(r.heldUntil ?? 0n))) return "The watchdog window has closed, or a challenge is already open.";
       return this.raise(Option.W1A, BigInt(rid), rid, r.verifier, r.guardian, N(r.country), outcome);
     }
     if (r.tokenId === 0n) return "There is nothing to challenge yet: no verification is under review.";

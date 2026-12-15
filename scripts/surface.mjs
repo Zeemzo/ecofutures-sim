@@ -20,12 +20,12 @@ const CONTRACTS = [
   ["core", "EcoFuturesCore"], ["bank", "EcoBank"], ["challenge", "EcoChallenge"], ["governance", "EcoFuturesGovernance"],
   ["tree", "Tree"], ["token", "EcoFuturesToken"], ["market", "EcoMarket"], ["parties", "EcoParties"],
   ["overcharge", "EcoOvercharge"], ["editions", "EcoEditions"], ["lens", "EcoLens"], ["lists", "EcoLists"],
-  ["checks", "EcoChecks"],
+  ["checks", "EcoChecks"], ["footprint", "EcoFootprint"],
 ];
 const KEY_OF_INTERFACE = {
   IEcoAdmin: "admin", IEcoCountries: "countries", IEcoRegistry: "registry", IEcoDeeds: "deeds", IEcoCore: "core",
   IEcoBank: "bank", IEcoChallenge: "challenge", IEcoGovernance: "governance", ITree: "tree", IEcoTree: "tree",
-  IEcoToken: "token", IEcoMarket: "market", IEcoParties: "parties", IEcoOvercharge: "overcharge", IEcoEditions: "editions", IEcoLens: "lens", IEcoLists: "lists", IEcoChecks: "checks",
+  IEcoToken: "token", IEcoMarket: "market", IEcoParties: "parties", IEcoOvercharge: "overcharge", IEcoEditions: "editions", IEcoLens: "lens", IEcoLists: "lists", IEcoChecks: "checks", IEcoFootprint: "footprint", IFootprintAdmin: "admin",
 };
 // Plumbing every contract has: hidden unless asked for.
 const PLUMBING = new Set(["initialize", "sync", "directory", "pause", "unpause", "paused", "upgradeTo", "upgradeToAndCall",

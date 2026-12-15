@@ -37,7 +37,7 @@ export const Action = {
   SET_COUNTRY_STATUS: 7, REVOKE_POWER: 8, SWITCH_PAYEE: 9, REASSIGN_VERIFIER: 10, CLEAR_PARCEL: 11,
   UNBLOCK_COVENANT: 12, CANCEL_COVENANT: 13, NOMINATE_VERIFIER: 14, FREEZE_DRIP: 15, SUSPEND_VERIFIER: 16,
   DISMISS_VERIFIER: 17, END_REWARD: 18, EXTEND_CLOCK: 19, ACQUISITION: 20, CANCEL_ROOT: 21, RECORD_DOCUMENT: 22,
-  APPROVE_ROOT_OP: 23, SET_MIN_BASE_FEE: 24, MOVE_HOLDER_SEAT: 25, REPLACE_GTA: 26,
+  APPROVE_ROOT_OP: 23, SET_MIN_BASE_FEE: 24, MOVE_HOLDER_SEAT: 25, REPLACE_GTA: 26, SET_SIGNATORY: 27,
 } as const;
 /** What a country vote decides: two blocs, the Council and the country's own Trust Admins, each by more than half (item 11). */
 export const Matter = { REPLACE_HOLDER: 0, SET_FEES: 1, APPLY_SETTINGS: 2 } as const;
@@ -46,7 +46,7 @@ export const ActionName = Object.fromEntries(Object.entries(Action).map(([k, v])
 export const Agreement = {
   GRANTOR: keccak256(toBytes("GRANTOR_AGREEMENT")), PATRON: keccak256(toBytes("PATRON_SUBSCRIPTION")),
   HOLDER: keccak256(toBytes("HOLDER_AGREEMENT")), ENGAGEMENT: keccak256(toBytes("ENGAGEMENT_AGREEMENT")),
-  REQUEST_TERMS: keccak256(toBytes("REQUEST_TERMS")),
+  REQUEST_TERMS: keccak256(toBytes("REQUEST_TERMS")), GTA: keccak256(toBytes("GTA_UNDERTAKING")),
 };
 
 /** What a challenge will come to, as the simulation plans it. */

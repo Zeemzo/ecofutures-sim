@@ -27,6 +27,10 @@ const BEHAVIOUR: Group[] = [
     { path: "behaviour.unclaimedPct", label: "No verifier claims it: a Trust Admin assigns one after the acceptance window", unit: "%" },
     { path: "behaviour.rejectPct", label: "The verifier rejects it: no land, or no valid title", unit: "%" },
     { path: "behaviour.abandonPct", label: "The guardian abandons after the verification", unit: "%" },
+    { path: "behaviour.refusedVisitPct", label: "The landowner refuses the verifier its first visit", unit: "%" },
+    { path: "behaviour.noAccessPct", label: "The landowner refuses the Checker access", unit: "%" },
+    { path: "behaviour.lateRevealPct", label: "The score is not revealed in time", unit: "%" },
+    { path: "behaviour.relatedPct", label: "A group with an interest in the land", unit: "%" },
     { path: "behaviour.preMintChallengePct", label: "Challenged in the watchdog window", unit: "%" },
     { path: "behaviour.unsoldPct", label: "Nobody bids: closes unsold", unit: "%" },
     { path: "behaviour.pathBLapseNothingPct", label: "Path B: nothing is recorded after the sale", unit: "%" },
@@ -79,6 +83,7 @@ const COUNTRY_COLS: { key: keyof CountryConfig; label: string; w?: string; min?:
   { key: "flowId", label: "Flow", w: "170px" }, { key: "minTerm", label: "Min term", min: 3, max: 99 }, { key: "maxTerm", label: "Max term", min: 3, max: 99 },
   { key: "listingDays", label: "Listing days", min: 1 }, { key: "postSaleDays", label: "Post-sale days", min: 0 },
   { key: "baseFee", label: "V (0 = default; never below Vmin)", min: 0 },
+  { key: "attestationFee", label: "Fee 6: attestation", min: 0 }, { key: "multiple", label: "Minimum price, times fee 1", min: 1 },
   { key: "powerFee", label: "Fee 3: power", min: 0 }, { key: "agreementFee", label: "Fee 4: agreement", min: 0 },
   { key: "registrationFixed", label: "Fee 5: fixed", min: 0 }, { key: "registrationPerHa", label: "Fee 5 per ha", min: 0 },
   { key: "typicalHa", label: "Typical plot (ha)", min: 0.01 }, { key: "largestHa", label: "Largest plot (ha)", min: 0.01 },
@@ -207,7 +212,7 @@ export function mountSetup(root: HTMLElement, onStart: (c: Choice) => void, stat
       if (!code) return;
       const iso = ALL_COUNTRIES.find(([n]) => n === code);
       const [name, short] = KNOWN_COUNTRIES[code] ?? (iso ? [iso[2], iso[1]] : [`Country ${code}`, `C${code}`.slice(0, 3)]);
-      sc.countries.push({ code, name, short, flowId: 2, minTerm: 3, maxTerm: 99, listingDays: 358, postSaleDays: 0, baseFee: 0,
+      sc.countries.push({ code, name, short, flowId: 2, minTerm: 3, maxTerm: 99, listingDays: 358, postSaleDays: 0, baseFee: 0, attestationFee: 20, multiple: 6,
         powerFee: 20, agreementFee: 20, registrationFixed: 30, registrationPerHa: 2, typicalHa: 10, largestHa: 500, valuePerHaYear: 50, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 20 });
       persist(); render();
       return;

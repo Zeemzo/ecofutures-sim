@@ -30,6 +30,8 @@ export type ContractConfig = {
   firstClaimDays: number;
   reseatDays: number;
   accessionDays: number;
+  /** The turn floor: a land is placed no sooner than this after its sign-up (28 days for the first lands, 65 after). */
+  turnFloorDays: number;
   /** V, the default base fee, in USDT. */
   baseFee: number;
   verifierPermille: number;
@@ -53,6 +55,9 @@ export type CountryConfig = {
   postSaleDays: number;
   /** V, the one fee lever (TR3 Model 4 §11), USDT; 0 = the protocol default (USD 30), never below the Council's Vmin. */
   baseFee: number;
+  /** Fee 6, the attester's, and the minimum price's multiple of fee 1 for each review (D38; R, 28 Nov). */
+  attestationFee: number;
+  multiple: number;
   /** Fees 3-5 (TR3 Model B item 16, 20 Oct), USDT, paid upfront with the others and each paid out once its step is
    *  done: the power's registration to the Holder (only where the flow has a power), the agreement's to the verifier
    *  (only where it has an agreement to grant), and the covenant's -- fixed plus per hectare -- to the verifier at the
@@ -103,6 +108,15 @@ export type Behaviour = {
   /** Percent the claiming verifier rejects: no land, or no valid title (V12.1, rule 4). */
   rejectPct: number;
   abandonPct: number;
+  /** The landowner refuses the claiming verifier its first visit; or the confirmed Checker access (D35, D38). */
+  refusedVisitPct: number;
+  noAccessPct: number;
+  /** The score is not revealed in its two days: the verification falls (B9). */
+  lateRevealPct: number;
+  /** The server marks one of the country's groups related to the land before any claim. */
+  relatedPct: number;
+  /** Someone sends coins straight to a land's purse before its auction: the vault credits them to the next bidder. */
+  strayPct: number;
   preMintChallengePct: number;
   unsoldPct: number;
   pathBLapseNothingPct: number;
@@ -163,10 +177,10 @@ export const FLOWS: FlowDef[] = [
 ];
 
 export const PRODUCTION: ContractConfig = {
-  yearDays: 365, maxVerificationDelayDays: 14, acceptanceDays: 30, watchdogDays: 21, minAuctionDays: 3, kycDays: 1,
+  yearDays: 365, maxVerificationDelayDays: 14, acceptanceDays: 42, watchdogDays: 7, minAuctionDays: 3, kycDays: 1,
   reviewDays: 30, responseDays: 7, panelDays: 7, redrawDays: 7, haltAfter: 3,
-  powerDays: 30, anchoringDays: 14, attestationDays: 30, decisionDays: 3, gtaAttestFromDays: 21, guardianAnchorFromDays: 7,
-  restoreDays: 60, damageDays: 14, firstClaimDays: 3, reseatDays: 30, accessionDays: 180,
+  powerDays: 21, anchoringDays: 14, attestationDays: 21, decisionDays: 3, gtaAttestFromDays: 14, guardianAnchorFromDays: 7,
+  restoreDays: 60, damageDays: 14, firstClaimDays: 3, reseatDays: 30, accessionDays: 180, turnFloorDays: 28,
   baseFee: 30, verifierPermille: 70, taxPermille: 30, foundationPermille: 10, editionScale: 10_000_000,
 };
 
@@ -176,7 +190,7 @@ export const TIMINGS: (keyof ContractConfig)[] = [
   "yearDays", "acceptanceDays", "watchdogDays", "minAuctionDays", "kycDays", "reviewDays", "maxVerificationDelayDays",
   "responseDays", "panelDays", "redrawDays", "haltAfter", "powerDays", "anchoringDays", "attestationDays", "decisionDays",
   "gtaAttestFromDays", "guardianAnchorFromDays", "restoreDays", "damageDays", "firstClaimDays", "reseatDays",
-  "accessionDays", "editionScale",
+  "accessionDays", "turnFloorDays", "editionScale",
 ];
 /** A country's listing window (Flow Map v25: 358 days). */
 export const LISTING_DAYS = 358;
@@ -251,7 +265,7 @@ export function toProduction(s: Scenario): string[] {
 const country = (c: Partial<CountryConfig> & Pick<CountryConfig, "code" | "name" | "short" | "flowId">): CountryConfig => ({
   // fees 3-5 until counsel's figures are in (O1): USD 20 for the power's registration and for the agreement's, and for
   // the covenant's USD 30 (the notary and the registry) plus Sri Lanka's LC5 duty, 2 % of a USD 100/ha stated rental
-  minTerm: 3, maxTerm: 99, listingDays: LISTING_DAYS, postSaleDays: 0, baseFee: 0,
+  minTerm: 3, maxTerm: 99, listingDays: LISTING_DAYS, postSaleDays: 0, baseFee: 0, attestationFee: 20, multiple: 6,
   powerFee: 20, agreementFee: 20, registrationFixed: 30, registrationPerHa: 2,
   typicalHa: 10, largestHa: 500, valuePerHaYear: 50,
   holders: 3, orgsPerHolder: 1, verifiersPerOrg: 2, weight: 25, ...c, // three Holder groups before a first claim (V12.1 §2)
@@ -259,7 +273,7 @@ const country = (c: Partial<CountryConfig> & Pick<CountryConfig, "code" | "name"
 
 export const COUNTRIES_V12: CountryConfig[] = [
   // plot sizes and values per hectare-year are placeholders until Ravi's figures are in (12 Oct)
-  country({ code: 144, name: "Sri Lanka", short: "LK", flowId: 1, maxTerm: 99, holders: 4, orgsPerHolder: 1, verifiersPerOrg: 3, weight: 35, typicalHa: 4, largestHa: 200, valuePerHaYear: 60 }),
+  country({ code: 144, name: "Sri Lanka", short: "LK", flowId: 1, maxTerm: 99, baseFee: 50, holders: 4, orgsPerHolder: 1, verifiersPerOrg: 3, weight: 35, typicalHa: 4, largestHa: 200, valuePerHaYear: 60 }),
   country({ code: 360, name: "Indonesia", short: "ID", flowId: 1, maxTerm: 27, weight: 20, typicalHa: 15, largestHa: 2_000, valuePerHaYear: 30 }),
   country({ code: 392, name: "Japan", short: "JP", flowId: 2, weight: 20, typicalHa: 3, largestHa: 150, valuePerHaYear: 80 }),
   country({ code: 76, name: "Brazil", short: "BR", flowId: 3, minTerm: 18, postSaleDays: POST_SALE_DAYS, weight: 25, typicalHa: 80, largestHa: 10_000, valuePerHaYear: 15 }),
@@ -278,7 +292,7 @@ export const DEFAULT_BEHAVIOUR: Behaviour = {
   refusePct: 2, kycLatePct: 10, kycFailPct: 20, landSalePermille: 10, accedePct: 80, gemUsePct: 50,
   termOptions: [15, 35, 20, 30], wrongBlockPct: 25,
   arrivalsPerYear: 20, fillLand: false, landGrowsWithEditions: false, arrivalYears: 15, maxRequests: 0, maxTermYears: 24,
-  cancelPct: 2, claimLapsePct: 2, unclaimedPct: 3, rejectPct: 1, abandonPct: 2, preMintChallengePct: 14, unsoldPct: 4,
+  cancelPct: 2, claimLapsePct: 2, unclaimedPct: 3, rejectPct: 1, abandonPct: 2, refusedVisitPct: 1, noAccessPct: 2, lateRevealPct: 2, relatedPct: 10, strayPct: 5, preMintChallengePct: 14, unsoldPct: 4,
   pathBLapseNothingPct: 8, pathBLapseUnattestedPct: 6,
   attestPct: 72, challengePct: 8,
   preMintOutcomes: [45, 30, 13, 12],
@@ -300,13 +314,13 @@ export const SCENARIOS: Scenario[] = [
   make("fill", "Until Edition 32 fills", "Landowners keep arriving until all 32 editions are placed -- 320,000,000 TR3 -- and no land enters again; then every term runs out. Editions are 1/1,000 of production's size, so they fill in a few decades. Plots grow with the editions, up to the largest each allows, so that 32 editions can fill: real plots are far smaller (see the Countries tab). Each land takes a large share of these small editions, and many reach the 1,000,000 TR3 title limit; a land over the open edition's limit waits for the first edition that takes it.",
     { fillLand: true, landGrowsWithEditions: true, arrivalsPerYear: 30 }, COUNTRIES_V12, { editionScale: 10_000 }),
   make("good-day", "A good day, every edition", "Nothing goes wrong: no challenges, cancellations or lapses, verifiers on time, every review window attested, every EFT sold. Landowners arrive until all 32 editions have filled. Editions are 1/5,000 of production's size, so they fill in a few years. Plots grow with the editions, up to the largest each allows, so that 32 editions can fill: real plots are far smaller (see the Countries tab). Each land takes a large share of these small editions, and many reach the 1,000,000 TR3 title limit.",
-    { fillLand: true, landGrowsWithEditions: true, arrivalsPerYear: 40, cancelPct: 0, claimLapsePct: 0, unclaimedPct: 0, rejectPct: 0, abandonPct: 0, preMintChallengePct: 0, unsoldPct: 0,
+    { fillLand: true, landGrowsWithEditions: true, arrivalsPerYear: 40, cancelPct: 0, claimLapsePct: 0, unclaimedPct: 0, rejectPct: 0, abandonPct: 0, refusedVisitPct: 0, noAccessPct: 0, lateRevealPct: 0, relatedPct: 0, preMintChallengePct: 0, unsoldPct: 0,
       pathBLapseNothingPct: 0, pathBLapseUnattestedPct: 0, attestPct: 100, challengePct: 0, onTimePct: 100, littleLatePct: 0,
       blockPermille: 0, governanceCalendar: false, refusePct: 0, kycLatePct: 0, landSalePermille: 0 }, COUNTRIES_V12, { editionScale: 2_000 }),
   make("slow-uptake", "Slow uptake", "Production editions and only three landowners a year for thirty years. No edition closes on time: Edition 1 stays open at its reward, however long it takes to fill.",
     { arrivalsPerYear: 3, arrivalYears: 30 }),
   make("one", "One covenant, start to finish", "A single Sri Lanka request with nothing going wrong: claim, verification, power, deed, mint, sale and every re-verification of its term. Use Next action to step through it.",
-    { maxRequests: 1, arrivalsPerYear: 365, cancelPct: 0, claimLapsePct: 0, unclaimedPct: 0, rejectPct: 0, abandonPct: 0, preMintChallengePct: 0, unsoldPct: 0,
+    { maxRequests: 1, arrivalsPerYear: 365, cancelPct: 0, claimLapsePct: 0, unclaimedPct: 0, rejectPct: 0, abandonPct: 0, refusedVisitPct: 0, noAccessPct: 0, lateRevealPct: 0, relatedPct: 0, preMintChallengePct: 0, unsoldPct: 0,
       pathBLapseNothingPct: 0, pathBLapseUnattestedPct: 0, attestPct: 100, challengePct: 0, onTimePct: 100, littleLatePct: 0, blockPermille: 0,
       resalePct: 0, payeeSwitchPermille: 0, governanceCalendar: false, maxTermYears: 3, refusePct: 0, kycLatePct: 0, landSalePermille: 0 }, onlyCountry(144)),
   make("challenges", "Challenge stress", "Half of all verifications challenged before the mint and two in five review windows challenged in the term, with every outcome equally likely.",
@@ -360,6 +374,7 @@ export function validate(s: Scenario): string[] {
   if (Math.abs(c.yearDays * 86400 - Math.round(c.yearDays * 86400)) > 1e-6) e.push("The protocol year must be a whole number of seconds (365.25 days is; 365.3 is not).");
   if (c.reviewDays * 2 > c.yearDays) e.push("The review window must be shorter than half a year: a covenant re-verifies twice a year at 0.5 ha and above.");
   if (c.haltAfter < 1) e.push("Releases halt after at least one unattested window.");
+  if (!(Number.isInteger(c.turnFloorDays) && c.turnFloorDays >= 7 && c.turnFloorDays <= 365)) e.push("The turn floor must be 7-365 days.");
   if (c.editionScale < 1) e.push("The edition scale must be at least 1.");
   for (const k of ["acceptanceDays", "watchdogDays", "minAuctionDays", "kycDays", "reviewDays", "responseDays", "panelDays", "redrawDays",
     "powerDays", "anchoringDays", "attestationDays", "decisionDays", "restoreDays", "damageDays", "firstClaimDays", "reseatDays", "accessionDays"] as const)
@@ -376,8 +391,9 @@ export function validate(s: Scenario): string[] {
     if (codes.has(k.code)) e.push(`Country ${k.code} appears twice.`);
     codes.add(k.code);
     if (!(k.code > 0 && k.code < 1000)) e.push(`${k.name}: the ISO numeric code must be 1-999.`);
-    for (const f of ["flowId", "minTerm", "maxTerm", "listingDays", "postSaleDays", "baseFee", "powerFee", "agreementFee", "registrationFixed", "registrationPerHa", "typicalHa", "largestHa", "valuePerHaYear", "holders", "orgsPerHolder", "verifiersPerOrg", "weight"] as const)
+    for (const f of ["flowId", "minTerm", "maxTerm", "listingDays", "postSaleDays", "baseFee", "attestationFee", "multiple", "powerFee", "agreementFee", "registrationFixed", "registrationPerHa", "typicalHa", "largestHa", "valuePerHaYear", "holders", "orgsPerHolder", "verifiersPerOrg", "weight"] as const)
       if (!Number.isFinite(k[f]) || k[f] < 0) e.push(`${k.name}: ${f} must be a number, 0 or more.`);
+    if (!(k.multiple >= 1)) e.push(`${k.name}: the minimum price needs a multiple of at least 1.`);
     if (!(k.typicalHa >= 0.01 && k.largestHa >= k.typicalHa)) e.push(`${k.name}: the typical plot must be at least 0.01 ha, and the largest at least the typical.`);
     if (k.minTerm < 3 || k.maxTerm > 99 || k.minTerm > k.maxTerm) e.push(`${k.name}: terms must run within 3-99 years, minimum first.`);
     else if (Math.ceil(k.minTerm / 3) * 3 > k.maxTerm) e.push(`${k.name}: a term is 3, 6 ... 99 years, and none lies within ${k.minTerm}-${k.maxTerm}.`);

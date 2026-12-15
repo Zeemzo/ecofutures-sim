@@ -24,7 +24,7 @@ for (const s of SCENARIOS) {
 {
   const s = base("fifteen");
   s.id = "fast-clock"; s.name = "A fast clock";
-  Object.assign(s.contracts, { yearDays: 120, acceptanceDays: 10, watchdogDays: 5, minAuctionDays: 2, kycDays: 10, reviewDays: 10,
+  Object.assign(s.contracts, { yearDays: 120, acceptanceDays: 10, watchdogDays: 5, turnFloorDays: 40, minAuctionDays: 2, kycDays: 10, reviewDays: 10,
     maxVerificationDelayDays: 12, responseDays: 3, panelDays: 3, redrawDays: 3, haltAfter: 2, editionScale: 2_000_000,
     // the paper clocks no shorter than the actors' pace: they revisit a paper step every one to five days (Engine.flow)
     powerDays: 7, anchoringDays: 10, attestationDays: 15, decisionDays: 2, gtaAttestFromDays: 7, guardianAnchorFromDays: 4,
@@ -60,8 +60,8 @@ for (const s of SCENARIOS) {
   s.id = "new-countries"; s.name = "New countries";
   s.countries = s.countries.filter((c) => c.code !== 392);
   s.countries.push(
-    { code: 404, name: "Kenya", short: "KE", flowId: 3, minTerm: 12, maxTerm: 39, listingDays: 330, postSaleDays: 60, baseFee: 0, powerFee: 0, agreementFee: 10, registrationFixed: 20, registrationPerHa: 1, typicalHa: 12, largestHa: 800, valuePerHaYear: 25, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 3, weight: 25 },
-    { code: 356, name: "India", short: "IN", flowId: 1, minTerm: 6, maxTerm: 60, listingDays: 330, postSaleDays: 0, baseFee: 40, powerFee: 30, agreementFee: 0, registrationFixed: 40, registrationPerHa: 3, typicalHa: 2, largestHa: 100, valuePerHaYear: 70, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 4, weight: 25 },
+    { code: 404, name: "Kenya", short: "KE", flowId: 3, minTerm: 12, maxTerm: 39, listingDays: 330, postSaleDays: 60, baseFee: 0, attestationFee: 15, multiple: 8, powerFee: 0, agreementFee: 10, registrationFixed: 20, registrationPerHa: 1, typicalHa: 12, largestHa: 800, valuePerHaYear: 25, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 3, weight: 25 },
+    { code: 356, name: "India", short: "IN", flowId: 1, minTerm: 6, maxTerm: 60, listingDays: 330, postSaleDays: 0, baseFee: 40, attestationFee: 30, multiple: 4, powerFee: 30, agreementFee: 0, registrationFixed: 40, registrationPerHa: 3, typicalHa: 2, largestHa: 100, valuePerHaYear: 70, holders: 3, orgsPerHolder: 1, verifiersPerOrg: 4, weight: 25 },
   );
   s.behaviour.arrivalYears = 8; s.behaviour.arrivalsPerYear = 18;
   cases.push({ name: s.id, what: "Japan removed; Kenya on path B (12-39 years, an agreement fee of 10, registration 20 + 1 a hectare) and India under a power (6-60 years, V 40, a power fee of 30, registration 40 + 3 a hectare), each with its own cast.", scenario: s, years: 10 });
@@ -95,6 +95,9 @@ const paths: Case[] = [];
   path("path-sale-lapse", "The land is sold and the buyer never accedes: the landowner's share goes to the patron.", { landSalePermille: 400, accedePct: 0 });
   path("path-heir", "The Council switches the payee (an heir) during the term.", { payeeSwitchPermille: 400 });
   path("path-resale", "Every EFT resold during the term.", { resalePct: 100 });
+  path("path-exam", "Every land related to a group; visits and Checkers refused, reveals missed, reviewers and Checkers drawn again.",
+    { maxRequests: 12, refusedVisitPct: 15, noAccessPct: 30, lateRevealPct: 30, relatedPct: 100 }, 8, 144);
+  path("path-stray", "Coins sent straight to every land's purse before its auction.", { maxRequests: 6, strayPct: 100, kycLatePct: 40, kycFailPct: 50, resalePct: 20 });
   path("path-market", "Unsold EFTs, late identity checks and failed ones.", { maxRequests: 6, unsoldPct: 30, kycLatePct: 60, kycFailPct: 50 });
   path("path-late", "Verifiers late or absent and attestors rare: reseats and release halts.", { onTimePct: 0, littleLatePct: 50, attestPct: 20 });
   path("path-governance", "The governance calendar with covenants in flight: a Trust Admin frozen, removed and replaced, a country suspended, a power revoked.",

@@ -198,6 +198,11 @@ export type Census = {
 export const standingSale = (r: Row) => (r.price ?? 0n) > 0n && r.termStart !== undefined && r.termStart !== 0
   && (r.cstatus === CovenantStatus.ACTIVE || r.cstatus === CovenantStatus.CLOSED);
 
+/** Coins sent straight to purses (strayPct), which no event reports: the live checks allow for at most this much. The full
+ *  audit accounts for them to the unit, purse by purse. */
+export const strayCoins = { total: 0n };
+const within = (actual: bigint, recorded: bigint) => actual >= recorded && actual - recorded <= strayCoins.total;
+
 export const INVARIANTS = [
   "The Registry and EcoDeeds hold exactly the fees their requests record",
   "The Market holds exactly the prices of the sales settling; the Bank its instalment balances and withheld shares",
@@ -299,7 +304,7 @@ export async function census(requests: number[], done: Set<number>, ledger: Ledg
     const perReq = await Promise.all(requests.map(async (rid) => {
       const [f0, f2, f6, f3, f4, f5, purse] = await Promise.all([fee(rid, 0), fee(rid, 2), fee(rid, 6), fee(rid, 3), fee(rid, 4), fee(rid, 5), at("vault", "purseOf", [BigInt(rid)])]);
       const [bal, booked] = await Promise.all([at("usdt", "balanceOf", [purse]), at("vault", "booked", [purse])]);
-      return { reg: f0 + f2 + f6, deeds: f3 + f4 + f5, ok: bal === booked };
+      return { reg: f0 + f2 + f6, deeds: f3 + f4 + f5, ok: within(bal as bigint, booked as bigint) };
     }));
     const tids = Array.from({ length: Math.max(Number(nextToken) - 1, 0) }, (_, i) => BigInt(i + 1));
     const perTok = await Promise.all(tids.map(async (tid) => {
@@ -330,11 +335,11 @@ export async function census(requests: number[], done: Set<number>, ledger: Ledg
   const whole = sb.unallocated + sb.openRoom + sb.roomAfter32 + sb.placedOpen + sb.unstreamed + sb.owed + sb.minted + sb.held + sb.committed;
   const inv = [
     registryBal === registryHeld && deedsBal === deedsHeld && pursesOk,
-    marketBal === marketHeld && bankBal === bankHeld,
+    within(marketBal, marketHeld) && bankBal === bankHeld,
     poolBal === poolHeld,
     ok3 && Number(nextToken) - 1 === tokens,
     supply === mp + mg + mr,
-    ledger.inflow() === ledger.outflow() + registryBal + deedsBal + marketBal + bankBal + poolBal,
+    within(ledger.outflow() + registryBal + deedsBal + marketBal + bankBal + poolBal, ledger.inflow()),
     whole === maxSupply && sb.minted === supply,
   ];
   const counts = {} as Record<Stage, number>;

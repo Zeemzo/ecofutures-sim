@@ -36,7 +36,7 @@ export const ROLE_CALLS: Record<string, [Key, string][]> = {
     ["deeds", "drawSecondSigning"], ["deeds", "recordReplacementPower"], ["deeds", "recordRestoration"], ["parties", "fileEnforcementCost"], ["registry", "lapseSale"],
     ["countries", "proposeSettings"], ["challenge", "vote"]],
   GTA: [["governance", "propose"], ["governance", "approve"], ["governance", "execute"], ["deeds", "attest"], ["challenge", "vote"]],
-  server: [["admin", "setKyc"], ["checks", "recordDraw"], ["checks", "revealVerification"], ["checks", "flagForCheck"], ["governance", "emergencyFreeze"], ["editions", "promote"]],
+  server: [["admin", "setIdentity"], ["checks", "recordDraw"], ["checks", "revealVerification"], ["checks", "flagForCheck"], ["governance", "emergencyFreeze"], ["editions", "promote"]],
   keeper: [["editions", "placeDue"], ["market", "settleAuction"], ["market", "confirmSale"], ["registry", "closeUnsold"], ["core", "closeTerm"],
     ["challenge", "sweepReviewPool"]],
   foundation: [["governance", "proposeFeeSplit"], ["governance", "executeFeeSplit"], ["governance", "endExpiredFreeze"], ["bank", "releaseHeldHolderFees"]],

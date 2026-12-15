@@ -17,7 +17,7 @@ const out = join(v11, "out");
 const names = {
   admin: "EcoFuturesAdmin", countries: "EcoCountries", registry: "EcoRegistry", deeds: "EcoDeeds",
   core: "EcoFuturesCore", bank: "EcoBank", market: "EcoMarket", parties: "EcoParties", challenge: "EcoChallenge",
-  governance: "EcoFuturesGovernance", tree: "Tree", token: "EcoFuturesToken", overcharge: "EcoOvercharge", editions: "EcoEditions", lens: "EcoLens", lists: "EcoLists", checks: "EcoChecks",
+  governance: "EcoFuturesGovernance", tree: "Tree", token: "EcoFuturesToken", overcharge: "EcoOvercharge", editions: "EcoEditions", lens: "EcoLens", lists: "EcoLists", checks: "EcoChecks", footprint: "EcoFootprint",
   // V12.1, the vault (Final Structure §3): the money's rules and TR3 itself, locked -- no proxy
   vault: "EcoVault", tr3: "TR3Token",
 };

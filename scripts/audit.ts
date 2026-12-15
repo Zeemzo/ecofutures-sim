@@ -18,7 +18,7 @@
 // decides it now, see challenge-consequences); and the loose judgment/refund transactions of events-match-transfers
 // (JudgmentPaid names its voters and RequestEnded's refund goes to the request's guardian, so every payment is exact).
 import { readFileSync, mkdirSync, writeFileSync, existsSync, openSync, writeSync, closeSync } from "node:fs";
-import { decodeEventLog, decodeFunctionData, getAddress, getContractAddress, parseAbiItem, zeroAddress, type Abi, type Log } from "viem";
+import { decodeEventLog, decodeFunctionData, getAddress, getContractAddress, keccak256, parseAbiItem, toBytes, zeroAddress, type Abi, type Log } from "viem";
 import { loadDeployment, abis, bulk, addr, decodeAt, readBulk, type Key } from "../src/chain";
 import code from "../src/bytecode.json";
 // V12.1b removed EcoOvercharge (D30): the records, gems and stones are gone, and a span's shortfall goes back to room
@@ -40,6 +40,7 @@ else {
   const usdt = await bulk.readContract({ address: dir.registry, abi: abis.registry, functionName: "currency" }) as `0x${string}`;
   // V12.1: EcoChecks' address is Admin's own, outside the directory (D30)
   if ((abis.admin as any[]).some((x) => x.name === "checks")) dir.checks = await bulk.readContract({ address: adminAddr, abi: abis.admin, functionName: "checks" });
+  if ((abis.admin as any[]).some((x) => x.name === "footprint")) dir.footprint = await bulk.readContract({ address: adminAddr, abi: abis.admin, functionName: "footprint" });
   const scale = await bulk.readContract({ address: dir.editions, abi: abis.editions, functionName: "editionScale" }) as bigint;
   await loadDeployment({ ...dir, usdt, lens: zeroAddress, forwarder: zeroAddress, editionScale: Number(scale), deployedAt: 0 });
 }
@@ -225,14 +226,13 @@ const isqrt = (x: bigint) => { if (x === 0n) return 0n; let z = (x + 1n) / 2n, y
 // land in square metres (Model 4 §2.8): 1 + sqrt(ha)
 const scaleFor = (u: bigint) => WAD + isqrt(((u * WAD) / 10_000n) * WAD);
 const reviewFeeOf = (u: bigint, d: bigint) => (d * (scaleFor(u) + WAD / 2n)) / WAD;
-// one lever V (Model 4 §11): D = V / 10, and fee 1 = V x (1 + sqrt ha + ha / 21) (V12.1 §7: the area divisor 30 -> 21)
+// one lever V (Model 4 §11): D = V / 10, and fee 1 = V x (3 + 2 sqrt ha) (D38; R, 28 Nov)
 const deskOf = (v: bigint) => v / 10n;
-const verificationFeeOf = (u: bigint, v: bigint) => (v * scaleFor(u)) / WAD + (v * u) / 210_000n;
-// floor(c) = max(J x c x T x 100, c x T x fee / 0.07) (TR3 Model B item 9), at the request's own fees as it paid them
-const floorOf = (years: number, twice: boolean, judgment: bigint, fee: bigint) => {
+const verificationFeeOf = (u: bigint, v: bigint) => (v * (2n * scaleFor(u) + WAD)) / WAD;
+// the minimum price: the multiple x fee 1 for each review (D38), at the request's own fee 1 and multiple
+const floorOf = (years: number, twice: boolean, multiple: bigint, fee: bigint) => {
   const reviews = BigInt((twice ? 2 : 1) * (years === 0 ? 1 : years));
-  const byJudge = judgment * reviews * 100n, byVerifier = (fee * reviews * 100n) / 7n;
-  return byJudge > byVerifier ? byJudge : byVerifier;
+  return multiple * fee * reviews;
 };
 const poolPermilleOf = (tax: bigint, fnd: bigint) => { const ap = tax - fnd; return ap - ap / 2n; };
 const trancheSplit = (tranche: bigint, vp: bigint, tax: bigint, fnd: bigint) => {
@@ -323,7 +323,7 @@ const lastClose = new Map<string, number>();
 const coolKey = (who: string, kind: number, subject: bigint) => `${verifiers.get(who)?.org ?? 0n}|${kind}|${subject}`;
 const winOpt = check("window-options", "Challenges", "3A and 3B are raised only inside an open review window and not by its attester; 3E only by the landowner of a covenant blocked for a breach; every term option only in the term (after the End Date, 3A and 3B still in the last window, 3E on a breach block); one undecided challenge per subject", "FM p15-17; build notes (rules of ours); EcoChallenge.raise");
 const raiser = check("challenge-raiser", "Challenges", "Every challenger but 3E's is a verifier of the country from another organisation than the land's verifier (under the same Holder or not), and never that verifier or the landowner; each challenge names the defendant its option names (the verifier; the Holder for 3A; the landowner for 3D)", "FM p15; EcoChallenge._independentVerifier");
-const panelC = check("panel-independence", "Challenges", "Three judges: the country's eligible Trust Admins first, then (once four countries have three) other countries' Trust Admins, GTAs for the seats still empty; never the landowner, the covenant's Holder or either party's organisation's Holder; only seated judges vote", "FM p15; EcoChallenge._draw, _eligible; PanelLib");
+const panelC = check("panel-independence", "Challenges", "Three judges: the country's eligible Trust Admins first, then (once four countries have three) other countries' Trust Admins, GTAs for the seats still empty; never the landowner, the covenant's Holder or either party's organisation's Holder, nor anyone who is or was in a party's group or in one related to the land, or holds one now; only seated judges vote", "FM p15; EcoCountries.drawPanel (EcoOutsiders); EcoChallenge._eligible; PanelLib");
 const dl = check("challenge-deadline", "Challenges", `Every challenge ends within one deadline from its raise (response + panel + redraw: ${days(deadline)}): decided before it, lapsed only at or after it`, "FM p15; EcoChallenge.deadlineOf");
 const chEnd = check("challenges-end", "Challenges", "No challenge stays undecided long past its deadline", "FM p15");
 const cons = check("challenge-consequences", "Challenges", "Each verdict has exactly its option's consequences, in the same transaction. Dismissed: the challenger is flagged (never the landowner on 3E) and nothing changes. Upheld: W1A reopens the request and bars the verifier; W1B fails it; 3A blocks the covenant (Deed hold) and flags the last attester, forfeiting an unsettled window's fee; 3B vacates the seat (the challenger's first claim) and holds the TR3 for rescoring; 3C sets a re-verification due; 3D blocks for a breach; 3E lifts a breach block. W1A, W1B, 3B and 3E flag the verifier", "FM p15-17; EcoChallenge._decide; Core.applyVerdict; EcoRegistry.onChallengeResolved");
@@ -339,8 +339,8 @@ const firstClaim = check("first-claim", "Requests", "A request reopened by W1A i
 const paper = check("deeds-clocks", "Paper", "Before the sale each document is recorded, and attested, inside its clock (anchoring, attestation: from when the step became current, with the extensions granted, silence counting as granted after the decision window); a request lapses only after its clock; the landowner anchors only from its day", "FM p12-13; D8; EcoDeeds._deadline, recordDocument, attest, lapse");
 const gtaA = check("gta-attest-from", "Paper", `Every attester is independent: a verifier of the country from another organisation than the land's verifier, a Trust Admin of the country other than the land's, or a GTA -- a document from ${days(cfg.gtaFrom)} after it was recorded, a review window from seven tenths of it`, "FM p12, p17; EcoDeeds._requireAttester; EcoChallenge._eligibleAttester");
 // the configuration, enforced
-const fees = check("upfront-fees", "Configuration", "Each request's upfront is the fee model's for its land and its country's fees at the time, V never below the Council's Vmin: V x (1 + sqrt ha + ha / 21), V, (V / 10) x (1.5 + sqrt ha); and fees 3-5: P only where the flow has a power, A only where it has an agreement to grant, C0 + C1 x ha", "FM p9; Model 4 §11; TR3 Model B item 16; EcoCountries.quote");
-const floorC = check("price-floor", "Configuration", "No auction starts below the covenant's yearly floor at its request's own fees, max(J x T x 100, T x fee / 0.07)", "TR3 Model B item 9 (FINAL); EcoMarket.listForAuction; EcoEditions.floorOf; EcoFees.priceFloor");
+const fees = check("upfront-fees", "Configuration", "Each request's upfront is the fee model's for its land and its country's fees at the time, V never below the Council's Vmin: V x (3 + 2 sqrt ha), the country's fee 6, (V / 10) x (1.5 + sqrt ha); and fees 3-5: P only where the flow has a power, A only where it has an agreement to grant, C0 + C1 x ha", "FM p9; Model 4 §11; TR3 Model B item 16; EcoCountries.quote");
+const floorC = check("price-floor", "Configuration", "No auction starts below the covenant's yearly floor at its request's own fees, the country's multiple x fee 1 for each review", "TR3 Model B item 9 (FINAL); EcoMarket.listForAuction; EcoEditions.floorOf; EcoFees.priceFloor");
 const termC = check("term-length", "Configuration", `Each term runs exactly its Stated Period: years x the protocol year (${days(cfg.year)})`, "Core.activate");
 const cad = check("instalment-schedule", "Configuration", "Each sale is paid twice a year exactly when its price reaches floor(2) at its request's fees, else yearly: interval = year / releases a year, years x that many instalments after the first, the first taking the division's remainder", "TR3 Model B item 9 (FINAL); EcoBank._openAccount");
 const rev = check("review-window", "Configuration", `Every review window runs exactly the configured review (${days(cfg.review)})`, "EcoChallenge.openWindow");
@@ -353,7 +353,7 @@ const pst = check("post-sale-window", "Configuration", "A path B sale completes 
 const flw = check("flow-order", "Configuration", "Every request walks its country's flow, step by step, in order", "EcoCountries flows; FlowCode");
 
 // ---- the chronological replay: the protocol's state at each event, and every check that needs it ----
-type Fees = { baseFee: bigint; powerFee: bigint; agreementFee: bigint; registrationFixed: bigint; registrationPerHa: bigint };
+type Fees = { baseFee: bigint; powerFee: bigint; agreementFee: bigint; registrationFixed: bigint; registrationPerHa: bigint; attestationFee: bigint; multiple: bigint };
 type Settings = { flowId: number; min: number; max: number; listing: number; postSale: number };
 const countries = new Map<number, { settings: Settings; fees: Fees }>();
 const flows = new Map<number, number[]>();
@@ -393,7 +393,7 @@ type Req = {
   rid: number; guardian: string; country: number; units: bigint; term: number; flowId: number; steps: number[];
   vf: bigint; af: bigint; jf: bigint; paper: bigint;
   /** Fees 1 and 2 as paid at the request: its price floor for good (item 9). */
-  vf0: bigint; jf0: bigint; pf: bigint; gf: bigint; rf: bigint;
+  vf0: bigint; mult: bigint; jf0: bigint; pf: bigint; gf: bigint; rf: bigint;
   left: { share: bigint; att: bigint; jud: bigint; p: bigint; g: bigint; r: bigint };
   /** Fees 3-5 as the model gives them for this request, checked against EcoDeeds' FeesHeld. */
   wantPaper: [bigint, bigint, bigint];
@@ -406,10 +406,12 @@ type Req = {
   chk?: Chk; heldUntil?: number; checkRaise?: boolean; depLeft?: bigint; revealedScore?: number;
   /** When its last watchdog challenge ended: the flow's first clock starts no earlier (EcoDeeds._stepStart). */
   chEndedAt?: number;
+  /** The other groups' 2 days after a watchdog challenge ended (14 Dec, number 7), and the groups that have challenged it. */
+  chHold?: number; chBy?: Set<bigint>;
 };
 type Chk = {
   filedAt: number; phase: number; firstDrawAt: number; offeredAt: number; group: bigint; checker: string; confirmedAt: number;
-  b: number; checkedBefore: boolean;
+  b: number; checkedBefore: boolean; revealed?: boolean; dueAt?: number;
 };
 const reqs = new Map<number, Req>();
 // ---- the check before the mint (V12.1 §3; D31) ----
@@ -419,24 +421,46 @@ const pd = (n: number) => Math.floor((cfg.year * n) / 365);
 let H = 10, T = 10;
 const relatedOrgs = new Map<number, bigint[]>();
 const flaggedReq = new Set<number>();
+const filedBy = new Map<number, bigint>(); // the group whose verification of the land was filed last
+/** Who a panel removed from each request, and from each covenant's seat (3B): never back, by any wallet (14 Dec). */
+const removedReq = new Map<number, Set<string>>(), removedSeat = new Map<bigint, Set<string>>();
+const personKey = (w: string) => persons.get(L(w)) ?? L(w);
+const mark = <K>(m: Map<K, Set<string>>, k: K, w: string) => { (m.get(k) ?? m.set(k, new Set()).get(k)!).add(personKey(w)); };
+/** Who made each covenant's verification under review (zero once a 3B of it was upheld), and who blocked it for a breach. */
+const verifiedBy = new Map<bigint, string>(), breachBy = new Map<bigint, string>();
 const byCheck = new Set<bigint>();
+const strayTo = new Map<string, bigint>(); // coins minted straight into an address: those nobody asked for, when it is a purse
+for (const x of transfers) if (x.from === Z) strayTo.set(x.to, (strayTo.get(x.to) ?? 0n) + x.value);
 const orgHolder = (org: bigint) => { for (const v of verifiers.values()) if (v.org === org) return resolve(v.holder); return Z; };
 const relatedTo = (rid: number, who: string) => {
   const orgs = relatedOrgs.get(rid) ?? [];
   const p = persons.get(L(who)) ?? L(who);
   return orgs.some((o) => o === (verifiers.get(L(who))?.org ?? -1n) || (orgsOfPerson.get(p)?.has(String(o)) ?? false));
 };
-const mustCheck = (r: Req) => r.units * BigInt(r.term) >= BigInt(H) * 10_000n || (relatedOrgs.get(r.rid)?.length ?? 0) > 0 || flaggedReq.has(r.rid);
+/** Checked on the land, from 3 1/3 ha (3 x ha >= H); any smaller land is reviewed at a desk (D38). Every land is drawn. */
+const checkedBySize = (units: bigint) => units * 3n >= BigInt(H) * 10_000n;
+const mustCheck = (_: Req) => true;
+const examDays = (r: Req) => (checkedBySize(r.units) ? 21 : 7);
 /** When a request's watchdog closes: its window, and -- but for a rejection -- not before 2 days after the reveal, never
  *  while hidden or while the check's W1A is due. */
-const closesAt = (r: Req) => r.rejected || !CHECKS ? r.verifiedAt + cfg.watchdog
-  : !r.heldUntil || r.checkRaise ? Infinity : Math.max(r.verifiedAt + cfg.watchdog, r.heldUntil);
+const closesAt = (r: Req) => r.rejected || !CHECKS ? Math.max(r.verifiedAt + cfg.watchdog, r.chHold ?? 0)
+  : !r.heldUntil || r.checkRaise ? Infinity : Math.max(r.verifiedAt + cfg.watchdog, r.heldUntil, r.chHold ?? 0);
+/** Who gave up a land's check -- stepped aside, or let it lapse: not again for 30 days (14 Dec, number 12). */
+const gaveUp = new Map<string, number>();
 const chkFile = check("check-hidden", "Check", "Every verification is filed with its score hidden -- no score on the request -- and revealed only once its land was not drawn or its check was filed; the covenant is minted with the revealed score", "V12.1 §3.1-3.2; EcoChecks.submitVerification, revealVerification");
 const chkDraw = check("check-draw", "Check", "The server's draw comes 24 hours or more after the filing; a land always checked (H hectare-years or more, related or flagged) and not yet checked is drawn, a land already checked never is; a drawn group is of the land's country, not its verifier's, not related, its Holder active and unfrozen; a redraw only once the offer has passed or the Checker has left", "V12.1 §3.3-3.5; D29 item 1; EcoChecks.recordDraw");
 const chkOffer = check("check-offer", "Check", "Every Checker may take the land -- in standing, of the country, not its landowner or barred verifier, its Holder not frozen, not related -- and is independent of its verifier; of the drawn group within 24 hours of the offer, or of any other group from 3 days after the first draw", "V12.1 §3.5; Every Path B4; EcoChecks.confirmCheck");
 const chkClock = check("check-clock", "Check", "A Checker files within 21 days of its confirmation; steps aside before then, unflagged; is lapsed only after then, flagged and unpaid", "V12.1 §3.6; Every Path B5-B6; EcoChecks.checkVerification, stepAside, lapseCheck");
 const chkResult = check("check-result", "Check", "More than T apart, the check's W1A is raised with the Checker as challenger and the flow waits for it; within T, none is raised; the flow opens no earlier than 2 days after the reveal", "V12.1 §3.2, §3.7-3.8; Every Path B7-B8, C1; EcoRegistry._closesAt");
 const chkDep = check("check-deposit", "Money", "Each request's check deposit is fee 1, passed to EcoChecks at the sign-up, and goes out whole, once: to the Checker when it files, or back to the landowner after the mint or the request's end", "V12.1 §3.9; EcoChecks.holdDeposit, checkVerification, returnDeposit");
+// ---- who was checked, who signed, and each Holder's second signer (V12.1.1) ----
+const oneId = check("one-group-id", "People", "A Holder and every verifier it admits share one organisation id, the one given at its admission", "Build and launch, 12 Dec, §3.1; Admin.addVerifier");
+const seatsC = check("council-seats", "People", "At most five seats; after the first three, every new member accepted the Council undertaking first", "Build and launch, 12 Dec, §3.2-3.3; Governance._seat");
+const freshC = check("signature-fresh", "People", "A signature counts as fresh exactly when the wallet passed an identity check within the day before it", "Joining, 12 Dec, §1 item 5; EcoFootprint.onAccepted");
+const signedC = check("holder-signed", "People", "A document is recorded as signed by a Holder only once its own wallet, and its second signer where it has one, each accepted that same document freshly; a two-signature Holder without a second signer signs nothing; and no Holder is admitted without a signed Form 1", "Joining, 12 Dec, §1 items 3-6; EcoFootprint._seal, onAdmitted");
+const checkedAtEv = new Map<string, number>(), freshEv = new Map<string, Set<string>>(), undertook = new Set<string>(), orgOfHolder = new Map<string, bigint>();
+const signer = new Map<string, { two: boolean; wallet: string }>();
+const UNDERTAKING = L(keccak256(toBytes("GTA_UNDERTAKING")));
 type Seat = { vacant: boolean; removed: string; firstClaimant: string; firstClaimUntil: number; vacantSince: number };
 type Cov = {
   tid: bigint; rid: number; guardian: string; verifier: string; country: number; units: bigint; term: number; score: number;
@@ -471,9 +495,13 @@ const pools = new Map<bigint, Pool>();
 /** A covenant's pool and windows; a sale too small to fund a pool still has windows. */
 const poolOf = (tid: bigint) => pools.get(tid) ?? pools.set(tid, { pool: 0n, fee: 0n, funded: 1, opened: 0, runs: 0, lastAttester: Z, fundedAmount: 0n, paid: 0n }).get(tid)!;
 type Ch = { cid: bigint; option: number; subject: bigint; challenger: string; defendant: string; openedAt: number;
-  verifier: string; guardian: string; holder: string; chHolder: string; country: number; panel: string[]; voters: Set<string>;
+  verifier: string; guardian: string; holder: string; chHolder: string; country: number; panel: string[]; voters: Set<string>; closedAt?: number;
   firstPool?: bigint; before?: { status: number; blockReason: number; win?: Win; lastAttester: string } ; ended: boolean };
 const chs = new Map<bigint, Ch>();
+/** How long challenges have stood on a covenant, all told, however they ended (EcoChallenge.openTime). */
+const setOffTaken = new Map<bigint, number>();
+const openTime = (tid: bigint, t: number) => [...chs.values()].filter((c) => c.option > Option.W1B && c.subject === tid)
+  .reduce((x, c) => x + (c.closedAt ?? t) - c.openedAt, 0);
 
 // ---- TR3 Model 4, replayed to the wei: the editions and the places (§3), the records (§5-6), the gems (§8) and the
 // stones set into land (§7) ----
@@ -489,7 +517,8 @@ const edRoom: bigint[] = Array(NE).fill(0n), edPlaced: bigint[] = Array(NE).fill
 let ed = 0, ladderFull = false, placedOpenEv = 0n;
 /** Each edition's passed-over lands, first in, first out. */
 const lists = new Map<number, number[]>();
-const TURN_DELAY = Math.floor((cfg.year * 65) / 365); // V12.1 §7: 65/365 of the protocol year (EcoEditions.turnDelay)
+const TURN_FLOOR = N(await rd("editions", "turnFloorDays")) || 65;
+const TURN_DELAY = Math.floor((cfg.year * TURN_FLOOR) / 365); // the turn floor, in days of the protocol year (EcoEditions.setTurnFloor)
 const RS = { RELEASED: 0, EARLY_END: 1, END_HOLD: 2, NO_WEIGHT: 3, PAIR_CAP: 4, SHORTFALL: 5 };
 const turnBefore = (x: Place, y: Place) => x.turn < y.turn || (x.turn === y.turn && x.rid < y.rid);
 /** The land whose turn is next (Model 4 §3.2-3.5): the passed-over lands an open or earlier edition now takes first,
@@ -745,23 +774,28 @@ for (const e of events) {
       const s = a.settings ? { flowId: N(a.settings.flowId), min: N(a.settings.minTermYears), max: N(a.settings.maxTermYears), listing: N(a.settings.listingWindow), postSale: N(a.settings.postSaleWindow) } : x!.settings;
       const f = a.fees ? {
         baseFee: B(a.fees.baseFee), powerFee: B(a.fees.powerFee), agreementFee: B(a.fees.agreementFee),
-        registrationFixed: B(a.fees.registrationFixed), registrationPerHa: B(a.fees.registrationPerHa),
+        registrationFixed: B(a.fees.registrationFixed), registrationPerHa: B(a.fees.registrationPerHa), attestationFee: B(a.fees.attestationFee), multiple: B(a.fees.multiple),
       } : x!.fees;
       countries.set(N(a.country), { settings: s, fees: f });
       break;
     }
     case "bank.FeeSplitSet": split = { wallet: L(a.feeWallet), v: B(a.verifierPermille), tax: B(a.taxPermille), f: B(a.foundationPermille) }; splitChanges.push(e.ord); break;
     // ---- the parties ----
-    case "admin.HolderAdded": holders.set(L(a.holder), { country: N(a.country), active: true, frozen: false, wasFrozen: false }); break;
+    case "admin.HolderAdded":
+      orgOfHolder.set(L(a.holder), B(a.orgId));
+      signedC.test(inTx(e, "footprint.ContractSigned", (x) => L(x.a.holder) === L(a.holder) && B(x.a.orgId) === B(a.orgId)).length === 1, short(a.holder), () => `admitted ${date(t)} with no signed Form 1 in the same act`);
+      holders.set(L(a.holder), { country: N(a.country), active: true, frozen: false, wasFrozen: false }); break;
     case "admin.HolderRemoved": { const h = holders.get(L(a.holder)); if (h) { h.wasFrozen = h.frozen; h.active = false; h.frozen = false; } break; }
     case "admin.HolderReplaced": {
       const o = holders.get(L(a.old))!;
       o.successor = L(a.successor);
+      if (!holders.has(L(a.successor))) orgOfHolder.set(L(a.successor), orgOfHolder.get(L(a.old)) ?? -1n);
       if (!holders.has(L(a.successor))) holders.set(L(a.successor), { country: o.country, active: true, frozen: o.wasFrozen, wasFrozen: false }); // a rotated wallet
       break;
     }
     case "admin.HolderFrozen": { const h = holders.get(L(a.holder)); if (h) h.frozen = !!a.frozen; break; }
     case "admin.VerifierAdded": {
+      oneId.test(B(a.orgId) === (orgOfHolder.get(resolve(L(a.holder))) ?? orgOfHolder.get(L(a.holder)) ?? -1n), short(a.verifier), () => `admitted into ${a.orgId}; its Holder's id is ${orgOfHolder.get(L(a.holder))}`);
       verifiers.set(L(a.verifier), { org: B(a.orgId), holder: L(a.holder), country: N(a.country), dismissed: false, retired: false, suspended: false });
       const p = persons.get(L(a.verifier)) ?? L(a.verifier);
       (orgsOfPerson.get(p) ?? orgsOfPerson.set(p, new Set()).get(p)!).add(String(B(a.orgId)));
@@ -779,7 +813,28 @@ for (const e of events) {
       break;
     }
     case "admin.VerifierRetired": { const v = verifiers.get(L(a.verifier)); if (v) v.retired = true; break; }
-    case "governance.GTASeated": gtas.add(L(a.gta)); break;
+    case "governance.GTASeated": {
+      seatsC.test(gtas.size < 5 && (gtas.size < 3 || undertook.has(L(a.gta))), short(a.gta), () => `seated ${date(t)} beside ${gtas.size}; undertaking accepted ${undertook.has(L(a.gta))}`);
+      gtas.add(L(a.gta));
+      break;
+    }
+    case "admin.AgreementAccepted": if (L(a.kind) === UNDERTAKING) undertook.add(L(a.account)); break;
+    case "footprint.IdentityChecked": checkedAtEv.set(L(a.account), N(a.at)); break;
+    case "footprint.AcceptanceRecorded": {
+      const w = L(a.account), at0 = checkedAtEv.get(w) ?? 0, want = at0 !== 0 && t <= at0 + DAY;
+      freshC.test(!!a.fresh === want, short(w), () => `signed ${date(t)}, last checked ${date(at0)}, recorded fresh ${a.fresh}`);
+      if (a.fresh) (freshEv.get(w) ?? freshEv.set(w, new Set()).get(w)!).add(L(a.hash));
+      break;
+    }
+    case "footprint.SignatoryAccepted": if (!holders.has(L(a.holder))) signer.set(L(a.holder), { two: true, wallet: L(a.wallet) }); break; // a sitting Holder's is the Council's to set
+    case "footprint.SignatorySet": signer.set(L(a.holder), { two: !!a.two, wallet: L(a.wallet) }); break;
+    case "footprint.SignatoryRemoved": { const s = signer.get(L(a.holder)); if (s) s.wallet = Z; break; }
+    case "footprint.ContractSigned": {
+      const h = L(a.holder), s = signer.get(h) ?? { two: false, wallet: Z }, x = L(a.hash);
+      const own = !!freshEv.get(h)?.has(x), other = !s.two || (s.wallet !== Z && !!freshEv.get(s.wallet)?.has(x));
+      signedC.test(own && other, short(h), () => `signed ${date(t)}: its wallet ${own}, its second signer ${s.two ? `${short(s.wallet)} ${other}` : "not needed"}`);
+      break;
+    }
     case "governance.GTAUnseated": gtas.delete(L(a.gta)); break;
     case "governance.EmergencyFreeze": {
       const h = L(a.holder), endAt = lastEmergencyEnd.get(h);
@@ -806,7 +861,7 @@ for (const e of events) {
       const r: Req = {
         rid, guardian: L(a.guardian), country, units, term: years, flowId: st.settings.flowId, steps: flows.get(st.settings.flowId) ?? [],
         vf: B(a.verificationFee), af: B(a.attestationFee), jf: B(a.judgmentFee), paper: B(a.registrationFees), pf: 0n, gf: 0n, rf: 0n,
-        vf0: B(a.verificationFee), jf0: B(a.judgmentFee),
+        vf0: B(a.verificationFee), mult: st.fees.multiple, jf0: B(a.judgmentFee),
         left: { share: B(a.verificationFee), att: B(a.attestationFee), jud: B(a.judgmentFee), p: 0n, g: 0n, r: 0n }, wantPaper: [0n, 0n, 0n],
         shareTaken: false, judgmentSettled: false, status: RequestStatus.OPEN, verifier: Z, claimedAt: 0, verifiedAt: 0,
         cursor: 0, stepAt: 0, ext: new Map(), saleAt: 0, listing: st.settings.listing, postSale: st.settings.postSale,
@@ -819,10 +874,11 @@ for (const e of events) {
           ? inTx(e, "vault.LandOpened", (x) => N(x.a.requestId) === rid)
           : inTx(e, "checks.CheckDepositHeld", (x) => N(x.a.requestId) === rid);
         r.depLeft = held.length === 1 ? B(VAULT ? held[0].a.fees[1] : held[0].a.amount) : 0n;
-        chkDep.test(held.length === 1 && r.depLeft === r.vf, `#${rid}`, () => `deposit ${held.length ? usd(r.depLeft!) : "none"}; fee 1 is ${usd(r.vf)}`);
+        const exam = checkedBySize(units) ? r.vf : r.vf / 7n;
+        chkDep.test(held.length === 1 && r.depLeft === exam, `#${rid}`, () => `examination fee ${held.length ? usd(r.depLeft!) : "none"}; the ${checkedBySize(units) ? "check" : "review"} fee is ${usd(exam)}`);
       }
       const f = st.fees, v = vOf(f);
-      const want = [verificationFeeOf(units, v), v, reviewFeeOf(units, deskOf(v))];
+      const want = [verificationFeeOf(units, v), f.attestationFee, reviewFeeOf(units, deskOf(v))];
       // fees 3-5 (item 16): the power's only where the flow has a power, the agreement's only where it has an agreement
       r.wantPaper = [r.steps.includes(Step.POWER) ? f.powerFee : 0n, r.steps.includes(Step.AGREEMENT) ? f.agreementFee : 0n,
         f.registrationFixed + (f.registrationPerHa * units) / 10_000n];
@@ -835,7 +891,7 @@ for (const e of events) {
     }
     case "registry.RequestClaimed": {
       const r = reqs.get(N(a.requestId))!, v = L(a.verifier);
-      firstClaim.test((t > r.firstClaimUntil || v === r.firstClaimant) && v !== r.barred && verifiers.get(v)?.country === r.country && L(a.holder) === holderOf(v)
+      firstClaim.test((t > r.firstClaimUntil || v === r.firstClaimant) && v !== r.barred && !removedReq.get(r.rid)?.has(personKey(v)) && verifiers.get(v)?.country === r.country && L(a.holder) === holderOf(v)
         && takesWork(v) && !isFrozen(holderOf(v)),
         `#${r.rid}`, () => `claimed by ${short(v)} ${date(t)}${r.firstClaimUntil ? `; first claim ${short(r.firstClaimant)} until ${date(r.firstClaimUntil)}` : ""}${v === r.barred ? " (barred)" : ""}`);
       r.verifier = v; r.claimedAt = t; r.status = RequestStatus.CLAIMED;
@@ -870,7 +926,7 @@ for (const e of events) {
         if (p) p.stale = false;
       } else acc.test(L(a.verifier) === r.verifier && t <= r.claimedAt + cfg.acceptance, `#${r.rid}`, () => `submitted ${days(t - r.claimedAt)} after the claim`);
       r.verifiedAt = t; r.status = RequestStatus.VERIFIED; r.cursor = 0; r.stepAt = t + cfg.watchdog; // the flow opens when the watchdog closes (D8)
-      r.rejected = false;
+      r.rejected = false; r.chHold = 0; r.chBy = new Set();
       break;
     }
     case "parties.RequestRejected": {
@@ -881,11 +937,12 @@ for (const e of events) {
         () => `rejected by ${short(a.verifier)} (the claim is ${short(r.verifier)}'s, ${days(t - r.claimedAt)} old), reason ${a.reason}`);
       acc.test(t <= r.claimedAt + cfg.acceptance, `#${r.rid}`, () => `rejected ${days(t - r.claimedAt)} after the claim`);
       r.verifiedAt = t; r.status = RequestStatus.VERIFIED; r.cursor = 0; r.stepAt = t + cfg.watchdog;
-      r.rejected = true;
+      r.rejected = true; r.chHold = 0; r.chBy = new Set();
       break;
     }
     case "registry.RequestReopened": {
       const r = reqs.get(N(a.requestId))!;
+      mark(removedReq, r.rid, L(a.barredVerifier));
       r.status = RequestStatus.OPEN; r.barred = L(a.barredVerifier); r.verifier = Z; r.verifiedAt = 0; r.openedAt = t; r.rejected = false;
       break;
     }
@@ -983,7 +1040,7 @@ for (const e of events) {
       const left = r.left.share + r.left.att + r.left.jud;
       upCons.test(refund === left, `#${r.rid}`, () => `refunded ${usd(refund)}; ${usd(left)} was left`);
       r.left.share = 0n; r.left.att = 0n; r.left.jud = 0n;
-      if (N(a.reason) === 11) qReject.test(r.rejected && r.status === RequestStatus.VERIFIED && t > r.verifiedAt + cfg.watchdog && r.shareTaken, `#${r.rid}`,
+      if (N(a.reason) === 11) qReject.test(r.rejected && r.status === RequestStatus.VERIFIED && t > closesAt(r) && r.shareTaken, `#${r.rid}`,
         () => `ended rejected ${date(t)}: rejection filed ${r.rejected}, verified ${date(r.verifiedAt)}, verifier paid ${r.shareTaken}`);
       r.status = RequestStatus.ENDED; r.ended = true;
       break;
@@ -1020,11 +1077,16 @@ for (const e of events) {
       break;
     }
     case "registry.CovenantMinted": reqs.get(N(a.requestId))!.tokenId = B(a.tokenId); break;
-    case "registry.PreMintChallengeResolved": reqs.get(N(a.requestId))!.chEndedAt = t; break;
+    case "registry.PreMintChallengeResolved": {
+      const r = reqs.get(N(a.requestId))!;
+      r.chEndedAt = t; r.chHold = t + Math.floor((cfg.watchdog * 2) / 21);
+      if (r.status === RequestStatus.VERIFIED) r.stepAt = Math.max(r.stepAt, r.chHold);
+      break;
+    }
 
     // ---- the check before the mint (V12.1 §3) ----
     case "checks.CheckSettingsSet": H = N(a.hectareYearsPerCheck); T = N(a.tolerance); break;
-    case "checks.RelatedOrgsSet": relatedOrgs.set(N(a.requestId), (a.orgIds as unknown[]).map(B)); break;
+    case "checks.RelatedOrgsSet": relatedOrgs.set(N(a.requestId), [...new Set([...(relatedOrgs.get(N(a.requestId)) ?? []), ...(a.orgIds as unknown[]).map(B)])]); break;
     case "checks.FlaggedForCheck": {
       const rid = N(a.requestId), r = reqs.get(rid);
       chkDraw.test(!r?.chk || t <= r.chk.filedAt + pd(1), `#${rid}`, () => `flagged ${days(t - (r?.chk?.filedAt ?? t))} after the filing`);
@@ -1033,6 +1095,7 @@ for (const e of events) {
     }
     case "checks.ScoreCommitted": {
       const r = reqs.get(N(a.requestId))!;
+      filedBy.set(r.rid, B(a.orgId));
       const sub = inTx(e, "registry.VerificationSubmitted", (x) => N(x.a.requestId) === r.rid);
       chkFile.test(sub.length === 1 && N(sub[0].a.ecoScore) === 0 && L(sub[0].a.verifier) === L(a.verifier) && a.scoreHash !== ZH, `#${r.rid}`,
         () => `committed by ${short(a.verifier)}; the filing shows score ${sub[0]?.a.ecoScore ?? "none"}`);
@@ -1045,7 +1108,7 @@ for (const e of events) {
       if (k.phase === 1) {
         chkDraw.test(t >= k.filedAt + pd(1) && (org === 0n ? k.checkedBefore || !mustCheck(r) : !k.checkedBefore), `#${r.rid}`,
           () => `drawn ${org === 0n ? "none" : `group ${org}`} ${days(t - k.filedAt)} after the filing; always checked ${mustCheck(r)}, checked before ${k.checkedBefore}`);
-        if (org === 0n) { k.phase = 2; break; }
+        if (org === 0n) { k.phase = 2; k.dueAt = t; break; }
         k.phase = 3; k.firstDrawAt = t;
       } else {
         chkDraw.test(k.phase === 3 && k.checker === Z && org !== 0n && (k.group === 0n || t > k.offeredAt + pd(1)), `#${r.rid}`,
@@ -1061,23 +1124,35 @@ for (const e of events) {
       const r = reqs.get(N(a.requestId))!, k = r.chk!, who = L(a.checker), org = verifiers.get(who)?.org ?? 0n;
       const offered = k.group !== 0n && org === k.group && t <= k.offeredAt + pd(1);
       chkOffer.test(k.phase === 3 && k.checker === Z && takesWork(who) && verifiers.get(who)?.country === r.country && who !== r.guardian && who !== r.barred
-        && !isFrozen(holderOf(who)) && !relatedTo(r.rid, who) && independentOf(who, r.verifier) && (offered || t >= k.firstDrawAt + pd(3)), `#${r.rid}`,
+        && !isFrozen(holderOf(who)) && !relatedTo(r.rid, who) && independentOf(who, r.verifier)
+        && t > (gaveUp.get(`${r.rid}|${personKey(who)}`) ?? -Infinity) + pd(30) && (offered || t >= k.firstDrawAt + pd(3)), `#${r.rid}`,
         () => `${short(who)} (group ${org}) took the check ${date(t)}; the offer: group ${k.group} from ${date(k.offeredAt)}, first draw ${date(k.firstDrawAt)}`);
       k.checker = who; k.confirmedAt = t;
+      if (!checkedBySize(r.units) && !k.revealed) k.dueAt = t; // a review's reveal falls due at the confirmation
       break;
     }
     case "checks.CheckerSteppedAside": case "checks.CheckLapsed": {
       const r = reqs.get(N(a.requestId))!, k = r.chk!, who = L(a.checker);
       const lapsed = e.name === "CheckLapsed";
       const flagged = inTx(e, "admin.PartyFlagged", (x) => L(x.a.party) === who).length > 0;
-      chkClock.test(who === k.checker && (lapsed ? t > k.confirmedAt + pd(21) && flagged : t <= k.confirmedAt + pd(21) && !flagged), `#${r.rid}`,
+      chkClock.test(who === k.checker && (lapsed ? t > k.confirmedAt + pd(examDays(r)) && flagged : t <= k.confirmedAt + pd(examDays(r)) && !flagged), `#${r.rid}`,
         () => `${lapsed ? "lapsed" : "stepped aside"} ${days(t - k.confirmedAt)} after confirming, flagged ${flagged}`);
+      gaveUp.set(`${r.rid}|${personKey(who)}`, t);
       k.checker = Z; k.confirmedAt = 0; k.group = 0n;
       break;
     }
     case "checks.CheckFiled": {
       const r = reqs.get(N(a.requestId))!, k = r.chk!, who = L(a.checker);
-      chkClock.test(who === k.checker && k.phase === 3 && t <= k.confirmedAt + pd(21), `#${r.rid}`, () => `${short(who)} filed ${days(t - k.confirmedAt)} after confirming`);
+      const desk = !checkedBySize(r.units);
+      chkClock.test(who === k.checker && k.phase === 3 && t <= k.confirmedAt + pd(examDays(r)) && (!desk || !!k.revealed), `#${r.rid}`, () => `${short(who)} filed ${days(t - k.confirmedAt)} after confirming${desk ? `, the score revealed ${!!k.revealed}` : ""}`);
+      if (desk) {
+        // a review, filed once the score is revealed: the flow opens two days on
+        k.phase = 5; k.checkedBefore = true; r.heldUntil = t + pd(2);
+        const pr = places.get(r.rid);
+        r.stepAt = Math.max(r.stepAt, r.heldUntil, pr?.placedAt && !pr.stale ? pr.placedAt : 0);
+        break;
+      }
+      k.dueAt = t;
       k.phase = 4; k.b = N(a.scoreAtAverage); k.checkedBefore = true;
       break;
     }
@@ -1085,7 +1160,7 @@ for (const e of events) {
       const r = reqs.get(N(a.requestId))!, amt = B(a.amount);
       const paid = e.name === "CheckDepositPaid";
       pay(e.tx, paid ? a.checker : a.guardian, amt);
-      const ok = paid ? L(a.checker) === r.chk?.checker && inTx(e, "checks.CheckFiled", (x) => N(x.a.requestId) === r.rid).length === 1
+      const ok = paid ? L(a.checker) === r.chk?.checker && inTx(e, "checks.CheckFiled", (x) => N(x.a.requestId) === r.rid).length + inTx(e, "checks.AccessRefused", (x) => N(x.a.requestId) === r.rid).length === 1
         : L(a.guardian) === r.guardian && (r.tokenId !== undefined || r.ended);
       chkDep.test(ok && amt === r.depLeft && amt !== 0n, `#${r.rid}`, () => `${paid ? "paid" : "returned"} ${usd(amt)} to ${short(paid ? a.checker : a.guardian)}; ${usd(r.depLeft ?? 0n)} was held`);
       r.depLeft = 0n;
@@ -1093,12 +1168,29 @@ for (const e of events) {
     }
     case "checks.ScoreRevealed": {
       const r = reqs.get(N(a.requestId))!, k = r.chk!, at = N(a.scoreAtAverage);
-      chkFile.test((k.phase === 2 || k.phase === 4) && r.status === RequestStatus.VERIFIED, `#${r.rid}`, () => `revealed ${date(t)} in phase ${k.phase}, status ${r.status}`);
+      const desk = k.phase === 3 && !checkedBySize(r.units) && k.checker !== Z && !k.revealed;
+      chkFile.test((k.phase === 2 || k.phase === 4 || desk) && r.status === RequestStatus.VERIFIED && t <= (k.dueAt ?? 0) + pd(2), `#${r.rid}`, () => `revealed ${date(t)} in phase ${k.phase}, status ${r.status}, due ${date(k.dueAt ?? 0)}`);
+      if (desk) { k.revealed = true; r.revealedScore = N(a.score); break; } // held until the review is filed
       const far = k.phase === 4 && Math.abs(at - k.b) > T;
       k.phase = 5; r.heldUntil = t + pd(2); r.checkRaise = far; r.revealedScore = N(a.score);
       // the flow's first clock runs from the watchdog's close, now no earlier than 2 days after the reveal
       const p = places.get(r.rid);
       r.stepAt = Math.max(r.stepAt, r.heldUntil, p?.placedAt && !p.stale ? p.placedAt : 0);
+      break;
+    }
+    case "checks.RevealLapsed": {
+      // B9: two days past due, unrevealed: upheld against the verifier at once, the request reopened
+      const r = reqs.get(N(a.requestId))!, cid = B(a.challengeId), k = r.chk!;
+      chkResult.test(t > (k.dueAt ?? Infinity) + pd(2) && !k.revealed && inTx(e, "registry.RequestReopened", (x) => N(x.a.requestId) === r.rid).length === 1
+        && inTx(e, "challenge.ChallengeDetermined", (x) => B(x.a.challengeId) === cid && !!x.a.upheld).length === 1, `#${r.rid}`,
+        () => `the reveal lapsed ${date(t)}; it fell due ${date(k.dueAt ?? 0)}, revealed ${!!k.revealed}`);
+      break;
+    }
+    case "checks.AccessRefused": {
+      const r = reqs.get(N(a.requestId))!, first = r.status === RequestStatus.CLAIMED;
+      const end = byTx.get(e.tx)!.find((x) => `${x.c}.${x.name}` === "registry.RequestEnded" && N(x.a.requestId) === r.rid);
+      chkResult.test(L(a.checker) === (first ? r.verifier : r.chk?.checker) && !!end && N(end.a.reason) === (first ? 1 : 8), `#${r.rid}`,
+        () => `${first ? "the first visit" : "the Checker"} refused, reported by ${short(a.checker)}; the request ended for reason ${end?.a.reason ?? "none"}`);
       break;
     }
     case "checks.CheckRaised": {
@@ -1147,13 +1239,15 @@ for (const e of events) {
       const cap = ac ? trancheSplit(ac.balance, ac.split0.v, ac.split0.tax, ac.split0.f).g : 0n;
       setOffC.test(((c.causes ?? 0) & 1) !== 0 && L(a.holder) === resolve(c.holder0) && amt <= cap, R(tid),
         () => `filed ${usd(amt)} by ${short(a.holder)}: breach ${((c.causes ?? 0) & 1) !== 0}, the Holder ${short(resolve(c.holder0))}, the landowner's share held ${usd(cap)}`);
-      setOffs.set(tid, t);
+      setOffs.set(tid, t); setOffTaken.set(tid, openTime(tid, t));
       break;
     }
     case "bank.SetOffResolved": {
       const tid = B(a.tokenId), filedAt = setOffs.get(tid) ?? t;
       const cure = inTx(e, "core.CovenantVerified", (x) => B(x.a.tokenId) === tid).length > 0;
-      setOffC.test(!!a.confirmed === (cure && t >= filedAt + 14 * DAY), R(tid),
+      // the landowner's 14 days run only while no challenge stands on the covenant (14 Dec, D1)
+      const taken = openTime(tid, t) - (setOffTaken.get(tid) ?? 0);
+      setOffC.test(!!a.confirmed === (cure && t >= filedAt + taken + 14 * DAY), R(tid),
         () => `${a.confirmed ? "confirmed" : "voided"} ${days(t - filedAt)} after the filing${cure ? ", at a cure" : ", with no re-verification"}`);
       if (!a.confirmed) setOffs.delete(tid);
       break;
@@ -1227,6 +1321,7 @@ for (const e of events) {
         c.blocksInWindow++;
         blk.test(c.blocksInWindow <= 2, R(c.tid), () => `block ${c.blocksInWindow} in one review window`);
       }
+      if (reason === BlockReason.BREACH && !((c.causes ?? 0) & causeBit(reason))) breachBy.set(c.tid, L(a.by));
       // D16: every cause at once; the reason shown is the one to resolve first (the Deed, a partition, a breach)
       c.causes = (c.causes ?? 0) | causeBit(reason);
       c.status = CovenantStatus.BLOCKED; c.blockReason = topCause(c.causes);
@@ -1300,6 +1395,7 @@ for (const e of events) {
       late.test(od === wantOd && !credited, R(c.tid),
         () => `overdueSince ${od ? date(od) : "none"}, expected ${wantOd ? date(wantOd) : "none"} (due ${date(due)}, verified ${date(t)})${credited ? "; late days were credited to the Reserve" : ""}`);
       c.through = k; c.verifications++; c.reverifyPending = false; c.newSeatPending = false; c.nominee = Z; // the bound verifier acted: no replacement is due
+      verifiedBy.set(c.tid, L(a.verifier));
       c.score = N(a.ecoScore);
       if (st) { st.score = N(a.ecoScore); if (!st.ended) st.rescore = false; }
       break;
@@ -1308,6 +1404,7 @@ for (const e of events) {
     // ---- the seat ----
     case "parties.SeatVacated": {
       const c = cov(a.tokenId)!;
+      if (L(a.firstClaimant) !== Z) mark(removedSeat, c.tid, L(a.verifier)); // an upheld 3B
       c.seat = { vacant: true, removed: L(a.verifier), firstClaimant: L(a.firstClaimant), firstClaimUntil: N(a.firstClaimUntil), vacantSince: t };
       c.nominee = Z;
       break;
@@ -1336,7 +1433,7 @@ for (const e of events) {
       const claimed = vacant && nu === s.firstClaimant && t <= s.firstClaimUntil;
       if (!claimed && c.nominee !== nu) why ||= `${short(nu)} was neither nominated nor the first claimant`;
       const former = vacant ? s.removed : old, vf = verifiers.get(nu);
-      if (nu === old || nu === s.removed || nu === c.guardian) why ||= "the replaced verifier, the one that lost the seat, or the landowner";
+      if (nu === old || nu === s.removed || nu === c.guardian || removedSeat.get(c.tid)?.has(personKey(nu))) why ||= "the replaced verifier, the one that lost the seat, or the landowner";
       else if (!vf || vf.country !== c.country || !takesWork(nu)) why ||= `${short(nu)} is not a verifier of the country taking work`;
       else if (vf.org !== (verifiers.get(former)?.org ?? -1n) && !independentOf(nu, former)) why ||= `${short(nu)} was in ${short(former)}'s organisation and left it`;
       rst.test(why === "", R(c.tid), () => `${short(nu)} took the seat ${date(t)}: ${why}`);
@@ -1368,7 +1465,7 @@ for (const e of events) {
     case "market.AuctionListed": {
       const c = cov(a.tokenId)!, rq = reqs.get(c.rid)!;
       // the floor at the request's own fees, whatever a later fee vote set (item 9)
-      const p = B(a.startPrice), yearly = floorOf(rq.term, false, rq.jf0, rq.vf0);
+      const p = B(a.startPrice), yearly = floorOf(rq.term, false, rq.mult, rq.vf0);
       floorC.test(p >= yearly, R(c.tid), () => `listed from ${usd(p)}; the yearly floor is ${usd(yearly)} (fees ${usd(rq.vf0)} / ${usd(rq.jf0)}, ${rq.term} years)`);
       // the paper flow opened at placement, so a land listed has its place, its allocation fixed (Model 4 §3.1)
       const pl = places.get(c.rid);
@@ -1380,23 +1477,25 @@ for (const e of events) {
     case "market.AuctionSettled": if (a.kycPending) cov(a.tokenId)!.settledAt = t; break;
     case "market.StaleSaleCancelled": {
       const c = cov(a.tokenId)!, price = B(a.price), forfeit = B(a.forfeit);
-      pay(e.tx, a.buyer, price - forfeit);
+      if (!VAULT) pay(e.tx, a.buyer, price - forfeit); // the vault's own event says what went back (vault.BidOut)
       const toPool = inTx(e, "challenge.ReviewPoolFunded", (x) => B(x.a.tokenId) === c.tid).reduce((x, y) => x + B(y.a.amount), 0n);
       forf.test(forfeit === price / 100n && toPool === forfeit, R(c.tid), () => `forfeited ${usd(forfeit)} of ${usd(price)}; ${usd(toPool)} reached the pool`);
       if (!a.failedCheck) tclk.test(t > c.settledAt + cfg.kyc, R(c.tid), () => `called off ${days(t - c.settledAt)} after the auction; the KYC window is ${days(cfg.kyc)}`);
       break;
     }
-    case "market.SaleRefunded": pay(e.tx, a.buyer, B(a.price)); break;
+    case "market.SaleRefunded": if (!VAULT) pay(e.tx, a.buyer, B(a.price)); break;
+    // a bid back to its bidder, whole, with any coins that reached the purse before it
+    case "vault.BidOut": pay(e.tx, a.bidder, B(a.amount)); break;
     // the top bid is held in escrow; the bid it overtakes is refunded in the same transaction (decided 17 Oct)
-    case "market.BidRefunded": pay(e.tx, a.bidder, B(a.amount)); break;
+    case "market.BidRefunded": if (!VAULT) pay(e.tx, a.bidder, B(a.amount)); break;
     // a refund the token refused is kept for its owner, who collects it (decided 17 Oct)
     case "market.RefundClaimed": pay(e.tx, a.to, B(a.amount)); break;
     // a payment or refund the token refused stays in the contract, owed: not a transfer in this transaction
     case "bank.PaymentOwed": pay(e.tx, a.to, -B(a.amount)); break;
     case "market.RefundOwed": { // an outbid refund refused emits no BidRefunded; a sale's refund is booked by its own event
       const booked = inTx(e, "market.StaleSaleCancelled", () => true).length + inTx(e, "market.SaleRefunded", () => true).length > 0;
-      // with the vault, vault.Owed takes every refusal off: an outbid refund, never booked, is put back
-      if (VAULT ? !booked : booked) pay(e.tx, a.to, VAULT ? B(a.amount) : -B(a.amount));
+      // with the vault, vault.BidOut books every refund and vault.Owed takes a refused one off
+      if (!VAULT && booked) pay(e.tx, a.to, -B(a.amount));
       break;
     }
     // the vault keeps every payment a coin refused, from any contract, in its owed purse: not a transfer to the payee
@@ -1422,18 +1521,22 @@ for (const e of events) {
       if (!ac) {
         // the first instalment is paid before the Bank's Activated event: open the account from it
         const act = inTx(e, "bank.Activated", (x) => B(x.a.tokenId) === tid)[0];
-        const price = B(act.a.price), pool = B(act.a.reviewPool), total = N(act.a.totalReleases), net = price - pool;
+        // the money is what the vault held for the buyer: the price, and any coins that reached the purse before its bid
+        const opened = inTx(e, "vault.EscrowOpened", (x) => B(x.a.tokenId) === tid)[0];
+        const price = B(act.a.price), paid = opened ? B(opened.a.price) : price, pool = B(act.a.reviewPool), total = N(act.a.totalReleases), net = paid - pool;
+        const stray = strayTo.get(L(await rd("vault", "purseOf", [BigInt(c.rid)]))) ?? 0n;
+        saleCons.test(paid >= price && paid - price <= stray, R(tid), () => `the vault took ${usd(paid)} as the price of ${usd(price)}; ${usd(stray)} reached the purse besides`);
         const per = net / BigInt(total + 1), first = per + (net % BigInt(total + 1));
-        ac = { price, pool, balance: net - first, per, total, released: 0, holds: 0, shareToPatron: false, first, verifierPaid: 0n, splitAt: splitChanges.length, closedHeld: 0n, split0: { ...split } };
+        ac = { price: paid, pool, balance: net - first, per, total, released: 0, holds: 0, shareToPatron: false, first, verifierPaid: 0n, splitAt: splitChanges.length, closedHeld: 0n, split0: { ...split } };
         accts.set(tid, ac);
         c.interval = N(act.a.interval); c.total = total;
         // the cadence (item 9): twice a year exactly when the price clears floor(2) at the request's own fees
         const rq = reqs.get(c.rid)!;
-        const twice = price >= floorOf(rq.term, true, rq.jf0, rq.vf0);
+        const twice = price >= floorOf(rq.term, true, rq.mult, rq.vf0);
         const perYear = twice ? 2 : 1;
         cad.test(N(act.a.interval) === Math.floor(cfg.year / perYear) && total === c.term * perYear && B(act.a.firstInstalment) === first && amount === first && count === 0, R(tid),
           () => `price ${usd(price)}: interval ${days(N(act.a.interval))}, ${total} instalments for ${c.term} years (expected ${perYear} a year), first ${usd(B(act.a.firstInstalment))} (expected ${usd(first)})`);
-        pool1.test(pool === (price * poolPermilleOf(split.tax, split.f)) / 1000n, R(tid), () => `pool ${usd(pool)} of ${usd(price)}`);
+        pool1.test(pool === (paid * poolPermilleOf(split.tax, split.f)) / 1000n, R(tid), () => `pool ${usd(pool)} of ${usd(paid)}`);
       } else {
         const closing = inTx(e, "bank.AccountClosed", (x) => B(x.a.tokenId) === tid).length > 0;
         const want = ac.released + count === ac.total || ac.per * BigInt(count) > ac.balance ? ac.balance : ac.per * BigInt(count);
@@ -1560,14 +1663,16 @@ for (const e of events) {
     }
     case "challenge.ChallengeRaised": {
       const cid = B(a.challengeId), o = N(a.option), subject = B(a.subject), who = L(a.challenger);
-      const fromCheck = inTx(e, "checks.CheckRaised", (x) => B(x.a.challengeId) === cid).length > 0;
+      const fromCheck = inTx(e, "checks.CheckRaised", (x) => B(x.a.challengeId) === cid).length + inTx(e, "checks.RevealLapsed", (x) => B(x.a.challengeId) === cid).length > 0;
       if (fromCheck) byCheck.add(cid);
       if (!fromCheck) { const last = lastClose.get(coolKey(who, o <= Option.W1B ? 1 : 2, subject));
         cool.test(last === undefined || t >= last + cfg.review, `challenge ${cid}`, () => `raised ${days(t - last!)} after its organisation's last challenge on the subject closed`); }
       let ch: Ch;
       if (o <= Option.W1B) {
         const r = reqs.get(N(subject))!;
-        wd.test(r.status === RequestStatus.VERIFIED && (fromCheck || t <= closesAt(r)) && ![...chs.values()].some((x) => !x.ended && x.option <= 2 && x.subject === subject), `challenge ${cid}`,
+        const org = verifiers.get(who)?.org ?? 0n, once = fromCheck || !r.chBy?.has(org); // a group challenges a verification once
+        if (!fromCheck) (r.chBy ??= new Set()).add(org);
+        wd.test(once && r.status === RequestStatus.VERIFIED && (fromCheck || t <= closesAt(r)) && ![...chs.values()].some((x) => !x.ended && x.option <= 2 && x.subject === subject), `challenge ${cid}`,
           () => `raised ${days(t - r.verifiedAt)} after the verification, request status ${r.status}`);
         ch = { cid, option: o, subject, challenger: who, defendant: L(a.defendant), openedAt: t, verifier: r.verifier, guardian: r.guardian, holder: holderOf(r.verifier), chHolder: holderOf(who), country: r.country, panel: [], voters: new Set(), ended: false };
         raiser.test(ch.defendant === r.verifier, `challenge ${cid}`, () => `the defendant is ${short(ch.defendant)}, the verifier ${short(r.verifier)}`);
@@ -1580,9 +1685,13 @@ for (const e of events) {
         else if ((o === Option.T3A || o === Option.T3B) && (!w || t > w.closesAt || who === w.attestor)) why = !w || t > w.closesAt ? "no review window open" : "by the window's attester";
         else if (o === Option.T3E && !(c.status === CovenantStatus.BLOCKED && c.blockReason === BlockReason.BREACH && who === c.guardian)) why = "not the landowner of a covenant blocked for a breach";
         winOpt.test(why === "", `challenge ${cid}`, () => `${o} raised ${date(t)}: ${why}`);
+        // 14 Dec, number 9: a 3B is against whoever made the verification, once; a 3E flags whoever blocked
+        const author = verifiedBy.get(subject) ?? Z;
+        if (o === Option.T3B) winOpt.test(author !== Z, `challenge ${cid}`, () => `a 3B on a verification already found wrong`);
+        const against = o === Option.T3B ? author : o === Option.T3E ? breachBy.get(subject) ?? Z : c.verifier;
         const holder = resolve(c.holder0);
-        ch = { cid, option: o, subject, challenger: who, defendant: L(a.defendant), openedAt: t, verifier: c.verifier, guardian: c.guardian, holder, chHolder: holderOf(who), country: c.country, panel: [], voters: new Set(), ended: false };
-        const want = o === Option.T3A ? holder : o === Option.T3D ? c.guardian : c.verifier;
+        ch = { cid, option: o, subject, challenger: who, defendant: L(a.defendant), openedAt: t, verifier: against, guardian: c.guardian, holder, chHolder: holderOf(who), country: c.country, panel: [], voters: new Set(), ended: false };
+        const want = o === Option.T3A ? holder : o === Option.T3D ? c.guardian : o === Option.T3B ? author : c.verifier;
         raiser.test(ch.defendant === want, `challenge ${cid}`, () => `option ${o} names ${short(ch.defendant)} as defendant; ${short(want)} expected`);
         c.openChallenge = cid;
       }
@@ -1597,6 +1706,13 @@ for (const e of events) {
       const ch = chs.get(B(a.challengeId))!, panel = (a.panel as string[]).map(L);
       ch.panel = panel; ch.voters = new Set();
       const excluded = new Set([ch.guardian, ch.holder, ch.chHolder, resolve(ch.holder), holderOf(ch.verifier), holderOf(ch.challenger)]);
+      // 14 Dec: nor, as a person, anyone who is or was in a party's group or one related to the land, or holds it now
+      const rid = ch.option <= 2 ? N(ch.subject) : cov(ch.subject)!.rid;
+      const groups = [...(relatedOrgs.get(rid) ?? []), filedBy.get(rid) ?? 0n, verifiers.get(ch.verifier)?.org ?? 0n, orgOfHolder.get(L(ch.holder)) ?? 0n, verifiers.get(ch.challenger)?.org ?? 0n].filter((g) => g !== 0n);
+      for (const who of [...holders.keys(), ...gtas]) {
+        const p = persons.get(who) ?? who;
+        if (groups.some((g) => orgsOfPerson.get(p)?.has(String(g)) || [...orgOfHolder].some(([h, o]) => o === g && resolve(h) === who))) excluded.add(who);
+      }
       const eligible = [...holders.entries()].filter(([h, x]) => x.active && !x.frozen && x.country === ch.country && !excluded.has(h)).map(([h]) => h);
       // V12.1 (D29 rule 5): once four or more countries each have three Holders (frozen ones counted), the seats the
       // land's country cannot fill go to other ready countries' Holders before any GTA
@@ -1629,7 +1745,7 @@ for (const e of events) {
       // the flags
       let wantFlags: string[] = [];
       if (!upheld) { if (o !== Option.T3E && !byCheck.has(ch.cid)) wantFlags = [ch.challenger]; } // the check's W1A flags no Checker
-      else if (o === Option.W1A || o === Option.W1B || o === Option.T3B || o === Option.T3E) wantFlags = [ch.verifier];
+      else if (o === Option.W1A || o === Option.W1B || o === Option.T3B || o === Option.T3E) wantFlags = ch.verifier === L(addr.challenge) ? [] : [ch.verifier]; // a block the judges made is nobody's
       else if (o === Option.T3A) {
         const w = ch.before?.win, lastA = w && w.attestor !== Z && !w.settled ? w.attestor : ch.before?.lastAttester ?? Z;
         if (lastA !== Z) wantFlags = [lastA];
@@ -1652,7 +1768,11 @@ for (const e of events) {
         const released = has("bank.InstalmentsReleased", (x) => B(x.a.tokenId) === tid);
         const blocked = (r: number) => has("core.CovenantBlocked", (x) => B(x.a.tokenId) === tid && N(x.a.reason) === r);
         if (upheld && o === Option.T3A) need(blocked(BlockReason.DEED) && has("bank.HoldSet", (x) => B(x.a.tokenId) === tid && N(x.a.hold) === Holds.DEED && x.a.on) && !released, "blocked under 3A, the Deed hold set, nothing released");
-        if (upheld && o === Option.T3B) need(has("parties.SeatVacated", (x) => B(x.a.tokenId) === tid && L(x.a.verifier) === ch.verifier && L(x.a.firstClaimant) === ch.challenger && N(x.a.firstClaimUntil) === t + cfg.firstClaim)
+        // the seat passed on since: its verifier keeps it, and the same is held until it re-verifies (14 Dec, number 9)
+        const kept = o === Option.T3B && ch.verifier !== c.verifier;
+        if (upheld && o === Option.T3B) { mark(removedSeat, tid, ch.verifier); verifiedBy.set(tid, Z); }
+        if (upheld && kept) need(!has("parties.SeatVacated") && !released && (has("tree.RewardHeld", (x) => B(x.a.tokenId) === tid && x.a.rescoreOnLift) || !!streams.get(tid)?.ended), "the new verifier keeps the seat, TR3 held for rescoring, nothing released");
+        if (upheld && o === Option.T3B && !kept) need(has("parties.SeatVacated", (x) => B(x.a.tokenId) === tid && L(x.a.verifier) === ch.verifier && L(x.a.firstClaimant) === ch.challenger && N(x.a.firstClaimUntil) === t + cfg.firstClaim)
           // (a stream the Council already ended for fraud is not held: Tree.hold does nothing on it)
           && (has("tree.RewardHeld", (x) => B(x.a.tokenId) === tid && x.a.rescoreOnLift) || !!streams.get(tid)?.ended) && !released, "the seat vacated with the challenger's first claim, TR3 held for rescoring, nothing released");
         if (upheld && o === Option.T3C) need(has("core.ReverificationDue", (x) => B(x.a.tokenId) === tid), "a re-verification due");
@@ -1674,7 +1794,7 @@ for (const e of events) {
         c.openChallenge = 0n;
       }
       cons.test(got.length === 0, `challenge ${ch.cid}`, () => `option ${o} ${upheld ? "upheld" : "dismissed"}: ${got.join("; ")} (transaction emitted ${same.map((x) => x.name).join(", ")})`);
-      ch.ended = true;
+      ch.ended = true; ch.closedAt = t;
       break;
     }
     case "challenge.ChallengeLapsed": case "challenge.ChallengeWithdrawn": {
@@ -1697,7 +1817,7 @@ for (const e of events) {
         const jp = same.filter((x) => x.name === "JudgmentPaid");
         chFee.test(voters.size === 0 ? jp.length === 0 : jp.every((x) => sameSet((x.a.voters as string[]).map(L), [...voters])), `challenge ${ch.cid}`, () => `undecided with ${voters.size} voters, ${jp.length} judgment payments`);
       }
-      ch.ended = true;
+      ch.ended = true; ch.closedAt = t;
       break;
     }
 
@@ -1774,7 +1894,7 @@ for (const e of events) {
       if (rest !== 0n) { edRoom[restEd] -= rest; edPlaced[restEd] += rest; }
       placedOpenEv += alloc + rest;
       if (p) {
-        if (p.stream === 3) lists.get(k)?.shift(); // its list's head (an earlier list's never: the earliest turn goes first)
+        // off whichever list it waited in: an earlier edition's list may fill the open one
         for (const [, l] of lists) { const i = l.indexOf(rid); if (i >= 0) l.splice(i, 1); }
         p.edition = k; p.rest = restEd; p.alloc = alloc + rest; p.placedAt = t;
         // the paper flow opens now, or -- placed more than a year after its verification -- once re-verified (§3.1)
@@ -2380,6 +2500,7 @@ if (process.env.CONFIG) {
     ["restore window", k.restoreDays * DAY, cfg.restore], ["damage window", k.damageDays * DAY, cfg.damage],
     ["first claim", k.firstClaimDays * DAY, cfg.firstClaim], ["reseat window", k.reseatDays * DAY, cfg.reseat],
     ["accession window", k.accessionDays * DAY, cfg.accession], ["edition scale", k.editionScale, N(editionScale)],
+    ["turn floor", k.turnFloorDays, TURN_FLOOR],
   ];
   for (const [what, x, y] of want) dep.test(x === y, what, () => `configured ${x}, deployed ${y}`);
   dep.test(BigInt(k.baseFee) * USD === defaultV0, "V", () => `configured ${k.baseFee}, deployed ${usd(defaultV0)}`);
@@ -2398,6 +2519,7 @@ if (process.env.CONFIG) {
     dep.test(!!e && N(e.settings.flowId) === c.flowId && N(e.settings.minTermYears) === c.minTerm && N(e.settings.maxTermYears) === c.maxTerm
       && N(e.settings.listingWindow) === c.listingDays * DAY && N(e.settings.postSaleWindow) === c.postSaleDays * DAY
       && B(e.fees.baseFee) === BigInt(c.baseFee) * USD
+      && B(e.fees.attestationFee) === BigInt(c.attestationFee) * USD && N(e.fees.multiple) === c.multiple
       && B(e.fees.powerFee) === BigInt(c.powerFee) * USD && B(e.fees.agreementFee) === BigInt(c.agreementFee) * USD
       && B(e.fees.registrationFixed) === BigInt(c.registrationFixed) * USD && B(e.fees.registrationPerHa) === BigInt(c.registrationPerHa) * USD,
       `${c.name} (${c.code})`, () => e ? `deployed ${JSON.stringify({ ...e.settings, ...e.fees }, (_, v) => typeof v === "bigint" ? v.toString() : v)}` : "not enabled");
@@ -2436,9 +2558,9 @@ if (process.env.CONFIG) {
     const perReq = await Promise.all(reqIds.map(async (rid) => {
       const [f0, f2, f6, f3, f4, f5, purse] = await Promise.all([fee(rid, 0), fee(rid, 2), fee(rid, 6), fee(rid, 3), fee(rid, 4), fee(rid, 5), rd("vault", "purseOf", [BigInt(rid)])]);
       const [held, booked] = await Promise.all([bal(purse), rd("vault", "booked", [purse]).then(B)]);
-      return { rid, reg: f0 + f2 + f6, deeds: f3 + f4 + f5, held, booked };
+      return { rid, reg: f0 + f2 + f6, deeds: f3 + f4 + f5, held, booked, stray: strayTo.get(L(purse)) ?? 0n };
     }));
-    for (const r of perReq) c.test(r.held === r.booked, `purse #${r.rid}`, () => `holds ${usd(r.held)}, the vault booked ${usd(r.booked)}`);
+    for (const r of perReq) c.test(r.held >= r.booked && r.held - r.booked <= r.stray, `purse #${r.rid}`, () => `holds ${usd(r.held)}, the vault booked ${usd(r.booked)}, ${usd(r.stray)} sent straight to it`);
     const nt = N(await rd("token", "nextTokenId", []));
     const perTok = await Promise.all(Array.from({ length: Math.max(nt - 1, 0) }, (_, i) => BigInt(i + 1)).map(async (tid) => {
       const [bids, e, pool] = await Promise.all([rd("vault", "bidTotal", [tid]).then(B), rd("vault", "escrowOf", [tid]), rd("vault", "poolOf", [tid]).then(B)]);
@@ -2452,7 +2574,8 @@ if (process.env.CONFIG) {
   }
   c.test(b1 === reg, "Registry", () => `holds ${usd(b1)}, records ${usd(reg)}`);
   c.test(b5 === deeds, "EcoDeeds", () => `holds ${usd(b5)}, records ${usd(deeds)}`);
-  c.test(b2 === market, "Market", () => `holds ${usd(b2)}, records ${usd(market)}`);
+  const strayAll = VAULT ? (await Promise.all(reqIds.map(async (rid) => strayTo.get(L(await rd("vault", "purseOf", [BigInt(rid)]))) ?? 0n))).reduce((x, y) => x + y, 0n) : 0n;
+  c.test(b2 >= market && b2 - market <= strayAll, "Market", () => `holds ${usd(b2)}, records ${usd(market)}`);
   c.test(b3 === bank, "Bank", () => `holds ${usd(b3)}, records ${usd(bank)}`);
   c.test(b4 === pool, "EcoChallenge", () => `holds ${usd(b4)}, records ${usd(pool)}`);
   if (CHECKS) {
