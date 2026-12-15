@@ -57,8 +57,9 @@ await type(qf, 0, "144"); await type(qf, 1, "1 ha"); await type(qf, 2, "6"); awa
 await page.click(`${qf} button[type="submit"]`);
 await page.waitForFunction((qf) => /USDT|Reverted/.test(document.querySelector(`${qf} .out`)?.textContent ?? ""), { timeout: 20_000 }, qf);
 const out = await page.$eval(`${qf} .out`, (x) => x.textContent);
-// 1 ha in Sri Lanka (TR3 Model 4 §11): fee 1 V x (1 + 1 + 1/30) = 61, V 30, (V / 10) x 2.5 = 7.5, the power 20, the covenant 30 + 2
-check(/"upfront": "150.5 USDT"/.test(out) && /TR3/.test(out) && /"edition": 1/.test(out), "quote shown in USDT and TR3", out.replace(/\s+/g, " ").slice(0, 300));
+// 1 ha in Sri Lanka (D38, V 50): verification V x (3 + 2) = 250, the reviewer's exam 250 / 7, attestation 20, judgment
+// (V x 4/50) x 2.5 = 12.5, the power 20, registration 30 + 2
+check(/"upfront": "370.214285 USDT"/.test(out) && /TR3/.test(out) && /"edition": 1/.test(out), "quote shown in USDT and TR3", out.replace(/\s+/g, " ").slice(0, 300));
 
 // ---- Take over, Act freely: Guardian 1 requests with maxTotal 1000
 await page.click('[data-view="sim"]');
